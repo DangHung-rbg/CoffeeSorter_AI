@@ -1,0 +1,160 @@
+# Coffee Sorter AI — 4 làn, 2 khối đánh, 3 thùng
+
+Bản cập nhật theo bố trí đã chốt:
+
+| Vị trí theo chiều hạt đi | Nhóm tách | Hạt đi tiếp |
+|---|---|---|
+| Khối 1, 4 solenoid | Xanh/vàng (chưa chín) | Chín, hạt loại, chưa chắc |
+| Khối 2, 4 solenoid | Nâu/đen và hạt AI chưa chắc | Chín |
+| Thùng cuối | Hạt chín đỏ tự rơi | Không cần solenoid |
+
+“Làn” trong app là **4 đường song song**; “khối” là 2 vị trí đánh nối tiếp.
+Model của bạn nhận diện 5 màu, không có lớp riêng cho mọi dạng mốc, sâu, vỡ hay hư hỏng.
+Trong bản này “hạt loại” gom nâu/đen. Hạt chưa chắc được thống kê riêng và cũng vào khối 2,
+để không đưa vào thùng chín.
+
+## 1. Cài và mở trên laptop Windows
+
+Dùng Python 3.11 hoặc 3.12. Giải nén toàn bộ thư mục, giữ nguyên thư mục `models`.
+Mở Terminal trong thư mục có `main.py`:
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe main.py
+```
+
+Nếu đã dùng Python 3.12 thì thay `-3.11` bằng `-3.12`. Có thể chạy `CHAY_APP.bat`
+khi đã cài Python 3.11. Lần đầu cần Internet để cài thư viện; sau đó AI và SQLite chạy
+cục bộ, không cần cloud. Camera điện thoại qua URL vẫn cần mạng kết nối với laptop.
+
+App dùng ONNX Runtime bản GPU (`onnxruntime-gpu`, kèm CUDA/cuDNN qua pip), không cần cài
+PyTorch/Ultralytics. Khi bấm BẮT ĐẦU, nhật ký ghi `AI chạy trên: GPU (CUDA)` hoặc `CPU`;
+máy không có GPU NVIDIA hoặc driver cũ sẽ tự chạy bằng CPU.
+
+Đo ngày 2026-10-05 trên RTX 5060 Laptop, khung 960 px: detector khoảng 9 ms/khung;
+classifier khoảng 1,4 ms/hạt (53 hạt/khung mất khoảng 73 ms). Đây là video ghép từ ảnh
+validation rất dày hạt, không phải băng chuyền thật; tốc độ thực tế phụ thuộc số hạt và camera.
+
+**Không chép thư mục `.venv` sang máy khác**: nó gắn với đường dẫn Python của máy tạo ra nó.
+Trên máy mới hãy tạo lại `.venv` theo lệnh ở trên. Đường dẫn model đã lưu mà không còn tồn tại
+sẽ tự quay về thư mục `models` đi kèm.
+Không cài `opencv-python-headless` thay cho bản thường trên Windows nếu bạn cần cửa sổ GUI.
+
+## 2. Model đã kèm theo
+
+Ba file được lấy từ `runs/coffee-v2-r2/export` của gói Drive bạn gửi:
+
+- `models/best.onnx`: detector YOLO11n, 1 lớp `coffee`.
+- `models/coffee-v2-classifier-efficientnet_b0.onnx`: classifier 5 màu.
+- `models/coffee-v2-classifier-efficientnet_b0.onnx.data`: giữ cạnh classifier, không đổi tên.
+
+Classifier kiểm tra thứ tự màu từ metadata: green, yellow, red, brown, black.
+Tiền xử lý khớp mã `preprocess_crop_v2` trong dự án train: RGB, resize INTER_AREA,
+224×224, chuẩn hóa ImageNet, float32 CHW. Detector dùng letterbox 640×640,
+RGB/255, NMS. App lấy biểu quyết EMA trên các lần quan sát cùng ID (tối thiểu 3)
+và gom xác suất thành xanh/vàng, chín, nâu/đen. Kết quả yếu hoặc sát ngưỡng là “chưa chắc”.
+`models/model_manifest.json` ghi SHA-256 để đối chiếu đúng file đã gửi.
+
+## 3. Chạy xem AI trước
+
+1. Đặt camera nhìn từ trên xuống, thấy đủ 4 làn **trước khối 1**. Các làn phải khớp
+   bốn vùng chia đều theo chiều ngang ảnh; camera đặt cố định, không lia/zoom lúc chạy.
+2. Tab **Cấu hình**: camera `0` hoặc `1` cho webcam; có thể nhập URL camera điện thoại
+   hoặc đường dẫn video lưu sẵn. Video lưu sẵn chỉ được dùng để xem AI.
+3. Chọn chiều đi trong ảnh và vị trí vạch camera. Hạt phải được thấy trước khi qua vạch;
+   vạch phải nằm trước cảm biến khối 1 đủ xa để xử lý AI và gửi lệnh xong trước khi hạt đến.
+   Nếu các làn không chia đều trong ảnh (camera nghiêng, máy 3 làn): bấm **Vẽ vùng làn**,
+   bấm 4 góc cho từng làn từ trái sang phải, rồi **LƯU CẤU HÌNH**. Khi đã vẽ, app chỉ xét
+   hạt có tâm nằm trong vùng làn và bỏ mọi khung bên ngoài; số làn là thứ tự vùng đã vẽ.
+4. Giữ “Chỉ xem AI”, nhập tên lô/phiên, bấm BẮT ĐẦU. Kiểm tra đúng màu, đúng làn và số đếm.
+5. Bấm DỪNG & LƯU PHIÊN. Mỗi lần bắt đầu là một phiên mới, không xóa phiên cũ.
+
+Theo vết dựa IoU/khoảng cách trong từng làn. Hạt phải đi một chiều, giãn cách,
+không chồng lên nhau hay vượt nhau. ID có thể sai khi hạt sát nhau/mất hình/đảo chiều;
+không thể bảo đảm nhận đúng từng hạt chỉ bằng đếm FIFO trong các tình huống đó.
+Model có phát hiện giả trên ảnh đen/trắng trơn khi thử; phát hiện đứng yên không qua vạch
+sẽ không được đếm. Cần kiểm tra phông băng, ánh sáng và video thật trước khi chạy máy.
+Báo cáo validation trong gói train không phải kiểm định băng chuyền thực tế.
+
+## 4. Nạp ESP32 mới
+
+**Code thử cảm biến→đánh cũ không tương thích app này.**
+
+Mở `firmware/CoffeeSorter_ESP32/CoffeeSorter_ESP32.ino` bằng Arduino IDE.
+Giữ `sorter_core.h` trong cùng thư mục. Chọn board ESP32 Dev Module (ESP32 classic/WROOM),
+nạp firmware rồi đóng Serial Monitor để app sử dụng COM. Tốc độ firmware là 115200.
+Mapping giữ nguyên bảng chân đã gửi:
+
+| Vị trí | OUT cảm biến | GPIO S/IN MOSFET | Đầu ra tải |
+|---|---|---|---|
+| Khối 1, làn 1 | 27 | 26 | A CH1 |
+| Khối 1, làn 2 | 32 | 18 | A CH2 |
+| Khối 1, làn 3 | 33 | 19 | A CH3 |
+| Khối 1, làn 4 | 25 | 23 | A CH4 |
+| Khối 2, làn 1 | 34 | 21 | B CH1 |
+| Khối 2, làn 2 | 35 | 22 | B CH2 |
+| Khối 2, làn 3 | 36 / VP | 16 | B CH3 |
+| Khối 2, làn 4 | 39 / VN | 17 | B CH4 |
+
+Firmware mặc định cảm biến active LOW, MOSFET active HIGH. Nguồn cảm biến 3.3V,
+mỗi OUT kéo lên 3.3V bằng 10k; GPIO34/35/36/39 không có kéo lên nội.
+MOSFET nhận tín hiệu 3.3V đã phải thử LED trước; S/IN kéo xuống GND 10k.
+Cuộn solenoid dùng nguồn riêng đúng điện áp định mức, diode vạch về cuộn +.
+Thứ tự giắc MOSFET phải theo nhãn board, không suy từ màu dây. Không cấp 12/24V vào GPIO.
+
+## 5. Chạy với phần cứng và chỉnh thời gian
+
+- Làm trống băng và vùng giữa camera, khối 1, khối 2 trước mỗi phiên điều khiển.
+- Chọn đúng COM, baud 115200; bỏ “Chỉ xem AI”.
+- Bấm BẮT ĐẦU, chờ dòng **ESP32: SẴN SÀNG · có thể cấp hạt** rồi mới cấp hạt.
+- Thử từng làn và từng nhóm trước khi cấp nhiều hạt.
+- Tab Cấu hình có 8 hàng **Chờ / Đánh / Nghỉ**. Chỉnh khi đã dừng, lưu rồi bắt đầu lại.
+  Chờ tính từ lúc cảm biến tại đúng khối thấy hạt, không phải từ lúc camera thấy hạt.
+  Đánh sớm → tăng Chờ; đánh trễ → giảm Chờ. Mặc định 100 / 80 / 300 ms chỉ để thử.
+  Chọn Đánh/Nghỉ theo giới hạn xung và chu kỳ làm việc của cuộn.
+
+Laptop gửi quyết định cho **mọi hạt**, kể cả hạt chín. ESP32 ghép FIFO với cảm biến
+khối 1 theo từng làn; hạt xanh/vàng bị tách ở khối 1 sẽ không vào danh sách khối 2.
+Hạt còn lại được ghép với cảm biến khối 2, loại nâu/đen/chưa chắc mới kích solenoid.
+Firmware có giới hạn hàng đợi, thời gian chờ hạt, kiểm tra xung chồng nhau và heartbeat.
+Nếu không khớp/thất lạc hạt/hết thời gian thì tắt tất cả solenoid và hủy hàng đợi.
+App dừng phiên; không tự nối lại hàng đợi cũ sau rút USB/reset ESP32.
+
+Thời gian tối đa chờ hạt trong `sorter_core.h`: camera→khối1 8 giây, khối1→khối2 15 giây.
+Nếu băng chậm/khoảng cách dài cần chỉnh hai hằng số rồi nạp lại. Khi mất ánh xạ,
+dừng cấp hạt, làm trống băng và khởi động phiên mới.
+
+**NGẮT SOLENOID chỉ tắt cuộn, không cắt nguồn động cơ.** Động cơ 24V đang cấp trực tiếp,
+phải dừng bằng công tắc riêng. Nút phần mềm không thay cho công tắc dừng nguồn công suất.
+Firmware không có phản hồi xác nhận solenoid đã đánh trúng. Nếu đánh hụt hạt xanh/vàng,
+thứ tự ở khối 2 có thể lệch; cần hiệu chỉnh cơ khí và thử giãn cách trước.
+
+## 6. Lưu trữ và quản lý
+
+- SQLite: `data/coffee_sorter.sqlite3`, tạo khi mở app, không cần server hay Internet.
+- Mỗi hạt qua vạch camera lưu thời gian, ID, làn, màu, nhóm, xác suất và trạng thái lệnh.
+- Lịch sử: tìm theo tên/ngày, xem tổng ba nhóm và từng làn, xuất CSV UTF-8 cho Excel.
+- “Hạt loại” gồm nâu/đen + chưa chắc; cột “Chưa chắc” là phần nằm trong hạt loại,
+  không cộng thêm lần nữa vào tổng. Các phiên xem AI ghi rõ PREVIEW, không giả là máy đã tách.
+- Số lượng là **AI đếm tại vạch**. `ACT` chỉ xác nhận GPIO được kích;
+  `PASS` chỉ xác nhận cảm biến và quyết định đi tiếp; không xác nhận hạt vào đúng thùng.
+- ACK bị mất được gửi lại cùng seq, firmware không tạo thêm hạt trùng.
+- Mở lại app sau gián đoạn: phiên chưa kết thúc được đánh dấu INTERRUPTED, dữ liệu vẫn giữ.
+- Muốn sao lưu: đóng app hoàn toàn rồi sao chép cả thư mục `data`.
+  Khi cập nhật app, giữ thư mục `data` để giữ lịch sử và cấu hình.
+
+## 7. Kiểm tra đã thực hiện
+
+Nạp và suy luận hai model thật; kiểm tra GUI ba tab, thống kê/lịch sử;
+kiểm tra Python về 4 nhóm, crossing một lần, lưu/mở lại SQLite, chống trùng, CSV,
+handshake, phản hồi Serial chia nhỏ và gửi lại khi mất ACK.
+Kiểm tra C++ dùng chính core và toàn bộ sketch qua mock Arduino: FIFO hai khối,
+GPIO, debounce, thời gian xung, dừng, watchdog, tràn hàng đợi, xung chồng nhau,
+lệnh cũ/sai và tràn millis. **Chưa thử trên ESP32/băng chuyền của bạn hoặc biên dịch
+bằng toolchain board thực tế.** Không dùng kết quả này để khẳng định độ chính xác máy.
+
+Chạy lại kiểm tra Python:
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v
+```

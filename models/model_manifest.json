@@ -1,0 +1,36 @@
+{
+  "source": "https://drive.google.com/file/d/1d0nPadm63o661Ihs7tSjxAb59MGFUpuf/view",
+  "source_directory": "coffee-sorter-work/runs/coffee-v2-r2/export",
+  "classes": [
+    "green",
+    "yellow",
+    "red",
+    "brown",
+    "black"
+  ],
+  "routing": {
+    "green": "block1",
+    "yellow": "block1",
+    "brown": "block2",
+    "black": "block2",
+    "red": "final_bin",
+    "uncertain": "block2"
+  },
+  "models": [
+    {
+      "file": "best.onnx",
+      "sha256": "5f9bcde8c55c8e383e33dd2c6ed49dd11070886f86e451fc606179ce1646dea6",
+      "bytes": 10565005
+    },
+    {
+      "file": "coffee-v2-classifier-efficientnet_b0.onnx",
+      "sha256": "fddc11b740711394c3233be2033ad81af33c3362fa34e26d18d36b1412329cb8",
+      "bytes": 16648453
+    },
+    {
+      "file": "coffee-v2-classifier-efficientnet_b0.onnx.data",
+      "sha256": "5c3886e1e1cd3cba5e52d2a7fc91f1fb80f8ae79b0edf78693cb79d4612759c9",
+      "bytes": 16056320
+    }
+  ]
+}

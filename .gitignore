@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+data/coffee_sorter.sqlite3*
+data/backup-*/
+data/*.bak-*
+data/quay_video_loi.txt
+ket_qua_camera.txt
+models/*.onnx
+models/*.onnx.data

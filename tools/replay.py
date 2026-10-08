@@ -5,7 +5,8 @@ Chạy trong thư mục app, bằng Python của app (không cần file .bat):
   .venv\Scripts\python.exe tools\replay.py D:\Project\belt-videos\buoi1\chin_20261008-101500.avi --out D:\Project\replay-reports
       Một clip của công cụ ghi hình. Đưa .avi hoặc .json của phần nào cũng được; mọi phần được đọc theo thứ tự.
   .venv\Scripts\python.exe tools\replay.py D:\Project\belt-videos\buoi1 --out D:\Project\replay-reports
-      Cả buổi quay: một dòng mỗi clip, tổng theo nhóm, kết luận theo ngưỡng. Clip KIỂM TRA bị bỏ qua.
+      Cả buổi quay: một dòng mỗi clip, tổng theo nhóm, kết luận theo ngưỡng. Clip KIỂM TRA bị bỏ qua; clip mà
+      người ghi đã bấm CLIP HỎNG – BỎ (usable = false trong .json) cũng bị bỏ qua.
   .venv\Scripts\python.exe tools\replay.py clip.mp4 --frames 700:1500 --group chua-chin --count 9 --set trigger_fraction=0.7
       File video thường (không có .csv/.json): nhóm và số hạt do người chạy đưa; --frames A:B lấy khung A tới B-1.
 
@@ -29,6 +30,26 @@ Tham số thêm:
 
 Cấu hình luôn bắt đầu từ config.DEFAULTS, rồi tới cấu hình trong clip (chỉ khi có --use-clip-settings), rồi file
 --settings, rồi --set. Công cụ không bao giờ tự đọc data\settings.json. Cấu hình đang dùng được in ra và ghi vào báo cáo.
+
+Clip của công cụ ghi hình (mục 8 của README.md): mỗi phần là .avi + .csv + .json. Cột seconds của .csv bắt đầu lại từ
+0 ở mỗi phần; giờ của cả clip là seconds cộng seconds_offset ghi trong .json của phần đó (giây tính từ khung đầu tiên
+của clip), nên quãng camera đứng ở đúng chỗ nối hai phần vẫn còn nguyên. parts_total phải bằng số phần tìm thấy. Clip
+của bản ghi hình cũ không có seconds_offset: phần sau được nối sau khung cuối của phần trước một chu kỳ khung (chỉ là
+ước lượng; báo cáo ghi clip.part_join = "median_period").
+Những clip sau không được chạy, đúng như quy tắc "khi làm dữ liệu, bỏ qua" của README:
+  - usable = false (người ghi đã bấm CLIP HỎNG – BỎ): bị từ chối khi chạy một clip; khi chạy cả buổi thì được bỏ qua
+    và ghi lý do, vì đó là quyết định của người ghi, không phải lỗi của buổi quay;
+  - status khác complete (chưa đóng xong);
+  - clip có hạt mà phần cuối có ended_by khác stop (camera mất hình, camera treo, đóng cửa sổ, đầy ổ đĩa, không ghi
+    được vào ổ đĩa, hay một giá trị lạ): số hạt đã nhập không còn đúng với hình;
+  - clip có hạt mang dấu CẦN SỬA (flagged = true, hoặc warnings / live_alarms không rỗng) mà không có
+    kept_flagged = true, tức là người ghi chưa chọn "Vẫn dùng, lưu số".
+Clip có dấu mà người ghi vẫn dùng (kept_flagged = true) thì được chạy; mọi dòng warnings và live_alarms được in ra và
+ghi vào báo cáo (clip.flagged, clip.kept_flagged, clip.warnings, clip.live_alarms; báo cáo của cả buổi còn nêu tên các
+clip đó trong flagged_clips) để người đọc tự quyết định có tin kết quả của clip đó hay không. Clip băng tải trống
+luôn đúng là 0 hạt, nên vẫn được chạy dù bị cắt hay có dấu, kèm các cảnh báo đó; thời gian của nó vẫn được tính vào
+--min-empty-seconds (clip trống mà ảnh đen hay hình đứng yên thì hãy bấm CLIP HỎNG – BỎ lúc ghi để nó không được tính).
+Clip của bản ghi hình cũ (không phần nào có khóa flagged) được chạy như trước: cảnh báo chỉ được in ra.
 
 Mỗi khung được đưa vào đường xử lý kèm giờ của nó trong clip (cột seconds của .csv, hoặc dấu thời gian của file video)
 và số thứ tự của nó, như app đưa giờ khung tới nơi và số thứ tự khung của camera: tracker v2 ghép hạt theo thời gian
@@ -57,7 +78,8 @@ số này, chỉ file tham chiếu mới tách được hai lỗi đó.
 File tham chiếu cho --reference (do công cụ theo vết không dùng model ghi): một danh sách
   [{"lane": 1, "seconds": 3.42}, ...]
 hoặc {"sha256": "<mã của file video, không bắt buộc>", "passages": [...]}. "seconds" là thời điểm hạt qua vạch, cùng
-gốc thời gian với công cụ này (cột seconds của .csv nối qua các phần; với file video thường là thời điểm của khung).
+gốc thời gian với công cụ này (giây tính từ khung đầu tiên của clip: cột seconds của .csv cộng seconds_offset của
+từng phần; với file video thường là thời điểm của khung).
 Trong từng làn, lệnh và lần đi qua được ghép tham lam theo thời gian: xét cặp sớm nhất chưa ghép; lệch không quá
 --tolerance giây thì ghép, nếu không thì bên sớm hơn bị tính là thừa (lệnh) hoặc thiếu (lần đi qua). Với --frames,
 chỉ các lần đi qua nằm trong đoạn đã chạy được so (lệnh hoặc lần đi qua sát hai đầu đoạn vẫn có thể bị tính lệch);
@@ -71,9 +93,10 @@ Kết luận của buổi quay chỉ là ĐẠT khi mọi điều sau đều đo
   - đúng nhóm trên tổng số hạt và trên từng nhóm; tỉ lệ "chưa chắc" (hạt nhóm "không chắc" được đếm số lệnh nhưng
     không tính vào các tỉ lệ này);
   - khi có --reference: không có lệnh thừa hay thiếu nào so với file tham chiếu, và clip có hạt nào cũng có file;
-  - không clip nào bị từ chối. Clip bị từ chối gồm: thiếu .avi/.csv/.json, chưa đóng xong, bị cắt giữa chừng
-    (camera mất hình, đóng cửa sổ, đầy ổ đĩa), số hạt bằng 0, trùng nội dung với clip khác, tên file và nhóm
-    không khớp nhau về clip KIỂM TRA.
+  - không clip nào bị từ chối. Clip bị từ chối gồm: thiếu .avi/.csv/.json, thiếu phần, chưa đóng xong, clip có hạt
+    bị cắt giữa chừng (camera mất hình, camera treo, đóng cửa sổ, đầy ổ đĩa, không ghi được vào ổ đĩa), clip có hạt
+    mang dấu CẦN SỬA mà người ghi chưa chọn "Vẫn dùng, lưu số", số hạt bằng 0, trùng nội dung với clip khác, tên
+    file và nhóm không khớp nhau về clip KIỂM TRA. Clip đã bị người ghi đánh dấu HỎNG không tính vào đây.
 
 Báo cáo là file JSON mới trong thư mục --out (không có --out thì chỉ in ra màn hình); không ghi đè file đã có.
 Số khung trong báo cáo đếm từ 0 và liên tục qua các phần của clip; "bbox" tính theo pixel của ảnh app xử lý (đã thu
@@ -92,6 +115,7 @@ import json
 import math
 import platform
 import random
+import re
 import statistics
 import subprocess
 import sys
@@ -131,6 +155,20 @@ REPLAY_KEYS = (
     *TRACK_KEYS,
 )
 CLIP_KEYS = ("lanes", "trigger_fraction", "direction")
+# Vì sao một clip tự dừng giữa chừng: ended_by của phần cuối, như công cụ ghi hình viết (quay_video.CUT_REASONS).
+# Giá trị nào khác "stop" cũng là bị cắt, kể cả giá trị chưa có trong bảng này.
+CUT_REASONS = {
+    "camera_error": "camera mất hình",
+    "camera_stalled": "camera treo",
+    "window_closed": "cửa sổ bị đóng",
+    "disk_full": "ổ đĩa gần đầy",
+    "write_error": "không ghi được vào ổ đĩa",
+}
+# Những thông tin của clip (trong .json của công cụ ghi hình) được chép vào báo cáo.
+CLIP_FACTS = ("session", "group_label", "count_in", "count_out", "count_out_note", "note", "width", "height",
+              "fps_measured", "estimated_missing_frames", "leading_gap_ms", "trailing_gap_ms", "black_border",
+              "black_border_share", "ended_by", "flagged", "kept_flagged", "warnings", "live_alarms",
+              "empty_belt_clip", "app_settings")
 ITEM_KEYS = ("lane", "route", "color", "confidence", "probabilities", "observations", "track_id", "predicted")
 THRESHOLD_KEYS = ("max_empty_items", "min_empty_seconds", "max_count_error", "min_correct", "min_correct_group",
                   "max_uncertain")
@@ -302,13 +340,17 @@ class FrameReader:
 class Clip:
     """Một clip đã kiểm tra xong: các file video theo thứ tự, thời điểm từng khung và thông tin đi kèm."""
 
-    def __init__(self, name, kind, files, times, time_source, info, group, count):
+    def __init__(self, name, kind, files, times, time_source, info, group, count, part_join=None):
         self.name = name
         self.kind = kind  # "recorder" (có .csv/.json) hoặc "video"
         self.files = files  # [{"path", "frames", "sha256", "sha256_source"}]
         self.times = times  # giây của từng khung, liên tục qua các phần
         self.time_source = time_source
-        # Nội dung .json của phần 1, với warnings, ended_by và số khung mất gộp từ mọi phần; None với file video thường.
+        # Clip nhiều phần: giờ của các phần được nối bằng "seconds_offset" (công cụ ghi hình ghi lại) hay bằng
+        # "median_period" (bản ghi hình cũ, chỉ là ước lượng); None với clip một phần.
+        self.part_join = part_join
+        # Nội dung .json của phần 1, với những gì là của cả clip gộp từ mọi phần (warnings, live_alarms, flagged,
+        # kept_flagged, số khung mất) hoặc lấy ở phần cuối (ended_by, trailing_gap_ms); None với file video thường.
         self.info = info
         self.group = group
         self.expected_count = 0 if base_group(group) == EMPTY_GROUP else count
@@ -335,8 +377,9 @@ class Clip:
             "sealed": is_sealed(self.group),
             "expected_count": self.expected_count,
         }
-        for key in ("session", "group_label", "count_in", "count_out", "note", "width", "height", "fps_measured",
-                    "estimated_missing_frames", "ended_by", "warnings", "empty_belt_clip", "app_settings"):
+        if self.part_join:
+            summary["part_join"] = self.part_join
+        for key in CLIP_FACTS:
             if key in info:
                 summary[key] = info[key]
         return summary
@@ -363,7 +406,39 @@ def recorder_parts(sidecar, first):
     # Phần kết thúc bằng "rollover" luôn có phần kế tiếp; thiếu nó nghĩa là thư mục chưa được chép đủ.
     if sorted(parts) != list(range(1, len(parts) + 1)) or parts[len(parts)][1].get("ended_by") == "rollover":
         raise ClipError(f"Clip {first['clip']} thiếu phần: chỉ thấy các phần {sorted(parts)}.")
+    # Công cụ ghi hình ghi tổng số phần (parts_total) vào mọi phần khi clip đóng.
+    for path, info in parts.values():
+        total = info.get("parts_total")
+        if total is not None and (isinstance(total, bool) or total != len(parts)):
+            problem = "thiếu phần" if is_number(total) and total > len(parts) else "có số phần không khớp"
+            raise ClipError(f"Clip {first['clip']} {problem}: {path.name} ghi tổng số phần là {total!r} nhưng thư mục "
+                            f"có các phần {sorted(parts)}.")
     return [parts[number] for number in sorted(parts)]
+
+
+def discard_note(info):
+    """Người ghi đã bấm CLIP HỎNG – BỎ cho clip này (usable = false trong .json): câu nói điều đó; None nếu không."""
+    if not isinstance(info, dict) or info.get("usable") is not False:
+        return None
+    reason = info.get("discard_reason")
+    said = f", lý do: {reason.strip()}" if isinstance(reason, str) and reason.strip() else ""
+    return f"người ghi đã đánh dấu clip này là HỎNG (usable = false{said})"
+
+
+def recorded_digest(video, info):
+    """Mã SHA-256 mà công cụ ghi hình đã lưu cho file hình, và nơi lưu: (mã, "sidecar") khi nằm trong .json,
+    (mã, ".sha256 file") khi nằm trong file .sha256 cạnh clip (lúc ghi, .json bị chương trình khác giữ), không có
+    thì (None, None)."""
+    if info.get("sha256"):
+        return info["sha256"], "sidecar"
+    try:
+        words = video.with_suffix(".sha256").read_text(encoding="utf-8").split()
+    except (OSError, ValueError):
+        return None, None
+    # Cùng dạng với file của sha256sum: "<mã> *<tên file>". Dòng bắt đầu bằng # là lời báo không tính được mã.
+    if words and re.fullmatch(r"[0-9a-fA-F]{64}", words[0]):
+        return words[0].lower(), ".sha256 file"
+    return None, None
 
 
 def open_recorder_clip(sidecar, sealed_test):
@@ -379,8 +454,19 @@ def open_recorder_clip(sidecar, sealed_test):
             f"{sidecar.name}: tên file và nhóm '{group}' ghi trong .json không khớp nhau về clip KIỂM TRA niêm "
             "phong; không chạy clip này cho tới khi biết nó thật sự thuộc nhóm nào."
         )
+
+    def refuse_discarded(info):
+        note = discard_note(info)
+        if note:
+            raise ClipError(f"Clip {name}: {note}. Clip này không được dùng làm dữ liệu.")
+
+    # Quyết định của người ghi đứng trước mọi kiểm tra khác: clip đã bỏ thì thiếu phần hay hỏng file không còn
+    # quan trọng. Một phần mang dấu là đủ.
+    refuse_discarded(first)
     parts = recorder_parts(sidecar, first)
-    head = parts[0][1]
+    head, last = parts[0][1], parts[-1][1]
+    for _, info in parts:
+        refuse_discarded(info)
     for path, info in parts:
         if info.get("status") != "complete":
             raise ClipError(
@@ -389,11 +475,28 @@ def open_recorder_clip(sidecar, sealed_test):
             )
         if any(info.get(key) != head.get(key) for key in ("group", "count_in", "count_out")):
             raise ClipError(f"{path.name} ghi nhóm hoặc số hạt khác phần 1 của clip {name}.")
+    for path, info in parts[:-1]:
+        if info.get("ended_by") != "rollover":
+            # Công cụ ghi hình chỉ mở phần kế tiếp khi phần trước đầy ("rollover").
+            raise ClipError(f"{path.name} kết thúc vì {info.get('ended_by')!r} nhưng clip {name} còn phần sau nó; "
+                            "các file này không cùng một lần ghi hình.")
     count = expected_count(head)
     if count is None:
         raise ClipError(f"{name}: file .json không có số hạt (count_in), không chấm được.")
-    ended = parts[-1][1].get("ended_by")
-    if base_group(group) == EMPTY_GROUP:
+    ended = last.get("ended_by")
+    fruit = base_group(group) != EMPTY_GROUP
+    # Những gì là của cả clip nằm rải trong các phần: cảnh báo của từng file, sự cố cửa sổ ghi hình thấy lúc đang
+    # ghi (live_alarms), dấu CẦN SỬA (flagged) và quyết định "Vẫn dùng, lưu số" của người ghi (kept_flagged).
+    warnings, alarms = [], []
+    for _, info in parts:
+        for key, found in (("warnings", warnings), ("live_alarms", alarms)):
+            notes = info.get(key)
+            found.extend(note for note in (notes if isinstance(notes, list) else []) if note not in found)
+    # Bản ghi hình cũ không có khóa "flagged" và cũng không có cách nào để người ghi nói "vẫn dùng".
+    marked = any("flagged" in info for _, info in parts)
+    flagged = bool(warnings or alarms) or any(bool(info.get("flagged")) for _, info in parts)
+    kept = all(info.get("kept_flagged") is True for _, info in parts)
+    if not fruit:
         if count:
             raise ClipError(f"{name}: nhóm băng tải trống nhưng .json ghi {count} hạt; kiểm tra lại nhóm của clip.")
     else:
@@ -401,11 +504,21 @@ def open_recorder_clip(sidecar, sealed_test):
             raise ClipError(f"{name}: số hạt ghi trong .json là 0; clip có hạt phải có ít nhất 1 hạt để chấm.")
         if ended != "stop":
             # Băng tải trống bị cắt sớm vẫn đúng là 0 hạt; clip có hạt bị cắt thì số đã đếm không còn khớp với hình.
+            reason = f"{ended!r}" + (f", {CUT_REASONS[ended]}" if ended in CUT_REASONS else "")
             raise ClipError(
-                f"Clip {name} bị cắt giữa chừng (kết thúc vì {ended!r}, không phải do bấm dừng); số hạt đã nhập "
+                f"Clip {name} bị cắt giữa chừng (kết thúc vì {reason}; không phải do bấm dừng); số hạt đã nhập "
                 "không còn đúng với phần hình đã ghi. Hãy quay lại nhóm này."
             )
-    files, times, period, warnings = [], [], None, []
+        if marked and flagged and not kept:
+            # Mất phần đầu, mất khung, hình đứng yên…: hạt có thể đã đi qua mà không được ghi. README mục 8: bỏ qua
+            # clip như vậy, trừ khi người ghi đã đọc lý do và vẫn dùng (kept_flagged).
+            reasons = " | ".join([*warnings, *alarms]) or "công cụ ghi hình không ghi lý do."
+            raise ClipError(
+                f"Clip {name} mang dấu CẦN SỬA của công cụ ghi hình (flagged) mà người ghi chưa chọn 'Vẫn dùng, "
+                "lưu số' (không có kept_flagged), nên số hạt đã nhập chưa chắc còn đúng với hình. Lý do lúc quay: "
+                f"{reasons} Hãy quay lại nhóm này."
+            )
+    files, times, period, stamped = [], [], None, None
     for path, info in parts:
         video, table = path.with_suffix(".avi"), path.with_suffix(".csv")
         for needed in (video, table):
@@ -421,18 +534,30 @@ def open_recorder_clip(sidecar, sealed_test):
             raise ClipError(f"{path.name} ghi {info['frames']} khung nhưng {video.name} có {len(seconds)} khung; "
                             "file .json không phải của file hình này.")
         digest = sha256_file(video)
-        if info.get("sha256") and info["sha256"] != digest:
-            raise ClipError(f"{video.name} đã bị thay đổi sau khi quay: mã kiểm tra khác với mã ghi trong .json.")
-        if info.get("seconds_offset") is not None:
-            offset = info["seconds_offset"]
+        wanted, where = recorded_digest(video, info)
+        if wanted and wanted != digest:
+            source = ".json" if where == "sidecar" else video.with_suffix(".sha256").name
+            raise ClipError(f"{video.name} đã bị thay đổi sau khi quay: mã kiểm tra khác với mã ghi trong {source}.")
+        # Cột seconds bắt đầu lại từ 0 ở mỗi phần. Công cụ ghi hình ghi seconds_offset vào mọi phần có khung hình:
+        # phần đó bắt đầu sau khung đầu tiên của clip bao nhiêu giây. Bản ghi hình cũ không ghi khóa này.
+        offset = info.get("seconds_offset")
+        if stamped is None:
+            stamped = offset is not None
+        elif stamped != (offset is not None):
+            raise ClipError(f"{path.name}: có phần của clip {name} ghi seconds_offset và có phần không ghi; các "
+                            "file này không cùng một lần ghi hình.")
+        if stamped:
             if not is_number(offset) or not math.isfinite(offset):
                 raise ClipError(f"{path.name}: seconds_offset = {offset!r} không phải là số giây.")
+            if not times and offset != 0:
+                raise ClipError(f"{path.name}: phần đầu của clip phải có seconds_offset = 0, nhưng .json ghi "
+                                f"{offset!r}.")
         elif not times:
             offset = 0.0
         elif period is None:
             raise ClipError(f"Phần trước {path.name} quá ngắn, không nối được thời gian giữa hai phần.")
         else:
-            # Cột seconds bắt đầu lại từ 0 ở mỗi phần: coi khung đầu của phần này đến sau khung cuối một chu kỳ.
+            # Bản ghi hình cũ: coi khung đầu của phần này đến sau khung cuối của phần trước một chu kỳ khung.
             offset = times[-1] + period
         times.extend(offset + value for value in seconds)
         if len(seconds) > 1:
@@ -441,18 +566,22 @@ def open_recorder_clip(sidecar, sealed_test):
             "path": str(video),
             "frames": len(seconds),
             "sha256": digest,
-            "sha256_source": "sidecar, verified" if info.get("sha256") else "computed",
+            "sha256_source": f"{where}, verified" if wanted else "computed",
         })
-        warnings.extend(note for note in info.get("warnings") or [] if note not in warnings)
     if not times:
         raise ClipError(f"Clip {name} không có khung hình nào.")
     if any(later < earlier for earlier, later in zip(times, times[1:])):
         raise ClipError(f"Thời điểm khung của clip {name} có chỗ lùi lại; file .csv hoặc seconds_offset sai.")
-    # Cách clip kết thúc nằm ở phần cuối; số khung mất là của cả clip.
+    # Cách clip kết thúc và quãng camera đứng trước lúc dừng nằm ở phần cuối; số khung mất là của cả clip.
     lost = [info.get("estimated_missing_frames") for _, info in parts]
     info = dict(head, warnings=warnings, ended_by=ended,
                 estimated_missing_frames=sum(value for value in lost if is_number(value)))
-    return Clip(name, "recorder", files, times, "csv", info, group, count)
+    if "trailing_gap_ms" in last:
+        info["trailing_gap_ms"] = last["trailing_gap_ms"]
+    if marked:
+        info.update(flagged=flagged, kept_flagged=kept, live_alarms=alarms)
+    join = None if len(files) < 2 else "seconds_offset" if stamped else "median_period"
+    return Clip(name, "recorder", files, times, "csv", info, group, count, join)
 
 
 def open_clip(path, sealed_test=False, group=None, count=None):
@@ -823,10 +952,12 @@ def align_items(items, passages, tolerance):
 
 
 def session_clips(folder):
-    """Mọi clip trong thư mục buổi quay, kể cả clip hỏng: [{"clip", "path", "group", "sealed", "mismatch", "problem"}].
+    """Mọi clip trong thư mục buổi quay, kể cả clip hỏng:
+    [{"clip", "path", "group", "sealed", "mismatch", "problem", "discarded"}].
 
     File .json là của công cụ ghi hình khi nó là một bảng có khóa "group"; báo cáo chạy lại nằm lẫn trong thư mục
-    thì không phải. Ở đây chưa mở file hình nào: "problem" là lý do clip bị từ chối mà không cần mở.
+    thì không phải. Ở đây chưa mở file hình nào: "problem" là lý do clip bị từ chối mà không cần mở, "discarded"
+    là lời nói rằng người ghi đã bấm CLIP HỎNG – BỎ cho clip đó (một phần mang dấu là đủ).
     """
     folder = Path(folder)
     clips, lone, known = {}, [], set()
@@ -834,7 +965,7 @@ def session_clips(folder):
     def lone_file(path, reason):
         # Không có .json đọc được thì chỉ còn tên file <nhóm>_<giờ> cho biết nhóm và có phải clip kiểm tra không.
         lone.append({"clip": path.stem, "path": None, "group": name_group(path.stem),
-                     "sealed": sealed_name(path.stem), "mismatch": False, "problem": reason})
+                     "sealed": sealed_name(path.stem), "mismatch": False, "problem": reason, "discarded": None})
 
     for path in sorted(folder.glob("*.json")):
         try:
@@ -851,10 +982,11 @@ def session_clips(folder):
         part = info["part"] if isinstance(info.get("part"), int) else 1
         by_name = sealed_name(path.stem) or sealed_name(name)
         entry = clips.setdefault(name, {"clip": name, "path": path, "group": group, "part": part, "sealed": False,
-                                        "mismatch": False, "problem": None})
+                                        "mismatch": False, "problem": None, "discarded": None})
         if part < entry["part"]:
             entry.update(path=path, group=group, part=part)
         entry["sealed"] = entry["sealed"] or by_name or is_sealed(group)
+        entry["discarded"] = entry["discarded"] or discard_note(info)
         if by_name != is_sealed(group):
             entry.update(mismatch=True, problem=f"tên file {path.name} và nhóm {group!r} ghi trong .json không khớp "
                                                 "nhau về clip KIỂM TRA niêm phong; clip không được mở")
@@ -890,6 +1022,12 @@ def group_totals(reports):
         found, keys = aligned.get(group), ("clips", "matched", "extra", "missing")
         result[group]["alignment"] = {key: found[key] for key in keys} if found else None
     return result
+
+
+def flagged_clips(reports):
+    """Tên các clip đã chạy mà lúc quay có điều cần sửa (dấu flagged, cảnh báo, sự cố lúc đang ghi)."""
+    return [report["clip"]["name"] for report in reports
+            if any(report["clip"].get(key) for key in ("flagged", "warnings", "live_alarms"))]
 
 
 def session_verdict(reports, refused, thresholds, with_reference=False):
@@ -1065,8 +1203,20 @@ def print_clip(report):
     clip, frames, timing, score = report["clip"], report["frames"], report["timing"], report["score"]
     print(f"Clip {clip['name']}: {len(clip['files'])} file, {clip['frames']} khung, {clip['seconds']:.1f} giây, "
           f"nhóm {clip['group'] or 'không rõ'}.")
+    if clip.get("part_join") == "median_period":
+        print("  Clip nhiều phần của bản ghi hình cũ (không có seconds_offset): giờ ở chỗ nối hai phần chỉ là ước "
+              "lượng.")
+    if clip.get("flagged"):
+        why = ("người ghi đã chọn 'Vẫn dùng, lưu số' (kept_flagged)" if clip.get("kept_flagged")
+               else "băng tải trống vẫn đúng là 0 hạt")
+        print(f"  CLIP MANG DẤU CẦN SỬA của công cụ ghi hình; vẫn chạy vì {why}. Đọc các dòng dưới đây rồi mới tin "
+              "kết quả của clip này:")
     for note in clip.get("warnings") or []:
         print(f"  CẢNH BÁO lúc quay: {note}")
+    for note in clip.get("live_alarms") or []:
+        print(f"  SỰ CỐ lúc đang ghi: {note}")
+    if clip.get("count_out_note"):
+        print(f"  Ghi chú của người ghi về số hạt nhặt lại: {clip['count_out_note']}")
     print(f"Khung {frames['first']}–{frames['last']}: đọc {frames['read']}, xử lý {frames['processed']}, "
           f"bỏ {frames['skipped']}.")
     rate = "-" if timing["processed_fps"] is None else f"{timing['processed_fps']:.1f}"
@@ -1133,6 +1283,9 @@ def print_session(reports, skipped, refused, result, with_reference):
         print(f"  Bỏ qua {entry['clip']}: {entry['reason']}")
     for entry in refused:
         print(f"  KHÔNG CHẠY ĐƯỢC {entry['clip']}: {entry['reason']}")
+    for name in flagged_clips(reports):
+        print(f"  CÓ CẢNH BÁO LÚC QUAY {name}: clip vẫn được chạy; đọc các dòng CẢNH BÁO / SỰ CỐ của clip này ở trên "
+              "rồi mới tin kết quả của nó.")
     labels = {
         "empty_belt": "Băng tải trống: số lệnh nhiều nhất trên một clip trống, cho phép tối đa",
         "count": "Số lệnh so với số hạt: lệch nhiều nhất trên một clip có hạt, cho phép tối đa",
@@ -1317,6 +1470,10 @@ def run(args, argv, ai):
                 reason = "clip KIỂM TRA niêm phong" if entry["sealed"] else "không thuộc lần đánh giá niêm phong"
                 skipped.append({"clip": name, "reason": reason})
                 continue
+            if entry["discarded"]:
+                # Quyết định của người ghi (CLIP HỎNG – BỎ), không phải lỗi của buổi quay: bỏ qua, không mở file nào.
+                skipped.append({"clip": name, "reason": entry["discarded"]})
+                continue
             if entry["problem"]:
                 refused.append({"clip": name, "reason": entry["problem"]})
                 continue
@@ -1351,7 +1508,8 @@ def run(args, argv, ai):
         report["provenance"]["clip_sha256"] = {r["clip"]["name"]: [f["sha256"] for f in r["clip"]["files"]]
                                                for r in reports}
         report.update(kind="session", session=str(target), sealed_test=args.sealed_test, clips=reports,
-                      skipped=skipped, refused=refused, thresholds=thresholds, **result)
+                      skipped=skipped, refused=refused, flagged_clips=flagged_clips(reports), thresholds=thresholds,
+                      **result)
         code = 0 if result["verdict"] == "pass" else 1
     if images:
         report["event_images"] = str(images)

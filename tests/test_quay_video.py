@@ -900,6 +900,23 @@ class ClipWriterTests(unittest.TestCase):
         doubled = self.rate_clip("chin_khai60", lambda i: 1 / 30, 300, camera_fps_reported=60.0, camera_fps_measured=30.0)
         self.assertEqual((doubled["expected_fps"], doubled["expected_fps_source"], doubled["warnings"]), (30.0, "measured", []))
 
+    def test_scattered_short_losses_that_add_up_flag_the_clip(self):
+        # Cứ 3 giây lại có 1 giây camera chỉ đưa 15 khung/giây: không đợt nào kéo dài quá 2 giây và không khoảng trống nào
+        # quá 200 ms, nên hai tiêu chí "camera chậm" và "khoảng trống dài" đều không thấy; nhưng cả clip mất khoảng 1/6 số hình.
+        bursts = self.rate_clip("chin_dot", lambda i: 1 / 15 if i % 74 < 15 else 1 / 29.45, 740,
+                                camera_fps_reported=30.0, camera_fps_measured=29.45)
+        self.assertLess(bursts["fps_measured"], 25.5)
+        self.assertLessEqual(bursts["longest_gap_ms"], 200)
+        self.assertEqual(len(bursts["warnings"]), 1, bursts["warnings"])
+        self.assertIn("rải rác", bursts["warnings"][0])
+        self.assertTrue(bursts["flagged"])
+        # Thấp hơn bình thường 3 % một cách đều đặn thì chưa phải lý do ghi lại.
+        slight = self.rate_clip("chin_hoi_cham", lambda i: 1 / 28.6, 740, camera_fps_reported=30.0, camera_fps_measured=29.45)
+        self.assertEqual((slight["warnings"], slight["flagged"]), ([], False))
+        # Phần quá ngắn thì không đủ khung để kết luận.
+        tiny = dict(bursts, frames=10, stored_frames=10, part=2, ended_by="stop")
+        self.assertFalse([text for text in warnings_for(tiny) if "rải rác" in text])
+
     def test_normal_rate_is_what_the_camera_delivers_during_preview_when_that_is_plausible(self):
         normal = quay_video.normal_rate
         self.assertEqual(normal(30.0, 29.45), (29.45, "measured"))  # Media Foundation
@@ -2978,13 +2995,14 @@ class WindowTests(unittest.TestCase):
 
     def test_a_slow_spell_is_judged_the_same_on_screen_and_in_the_json(self):
         # Clip 1: camera 30 khung/giây chạy 22 trong đúng 1 giây: chưa phải "chậm". Clip 2: chạy 27 trong 8 giây.
+        # Clip 1 dài 10 giây, nên 1 giây chậm đó chỉ làm cả clip thấp hơn bình thường chưa tới 3 % (dưới ngưỡng "mất hình rải rác").
         periods = {k: 1 / 22 for k in range(260, 282)}
         periods.update({k: 1 / 27 for k in range(620, 840)})
         window = self.window(gates=(240, 590), periods=periods)
         self.open(window)
         capture = self.start(window, "chin", 20, gate=240)
         seen = []
-        self.pump(window, lambda: seen.append(window.status.text()) or capture.index > 340)
+        self.pump(window, lambda: seen.append(window.status.text()) or capture.index > 540, timeout=30)
         window.stop_clip()
         self.pump(window, lambda: not window.recording)
         brief = load(window.clip_jsons[0])

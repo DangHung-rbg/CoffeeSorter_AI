@@ -76,6 +76,9 @@ FROZEN_FRAMES = 15  # số khung giống hệt nhau liên tiếp để báo "hì
 # độ đo được trong vài giây đầu xem trước (Camo qua Media Foundation đưa đều 29,4–29,5 khung/giây dù khai báo 30:
 # đó không phải là mất khung), chứ không phải con số camera tự khai. Vài khung tới trễ hay rớt lẻ tẻ không đủ để báo.
 SLOW_SHARE = 0.95
+# Mất hình rải rác: cả phần thấp hơn tốc độ bình thường của camera quá 4 % (và có ít nhất SHORT_FRAMES khung để đo).
+SHORT_SHARE = 0.96
+SHORT_FRAMES = 15
 SLOW_SECONDS = 2.0  # chậm liên tục lâu hơn ngần này giây (tính bằng thời điểm của chính các khung) mới là "camera chậm"
 LONG_GAP_MS = 200  # một khoảng trống dài hơn mức này giữa hai khung là mất khung thật
 RATE_SKIP = 15  # bỏ ngần này khung ngay sau khi mở camera (driver còn đang khởi động) rồi mới đo tốc độ bình thường
@@ -641,6 +644,20 @@ def warning_notes(summary):
                 "slow",
                 f"Camera chỉ đưa {slow_fps} khung/giây (bình thường khoảng {rate_text(expected)}){spell}; "
                 "đóng bớt chương trình khác, kiểm tra Camo và cáp USB.",
+            )
+        )
+    # Mất hình rải rác: từng đợt chậm ngắn (dưới 2 giây) hay từng khoảng trống dưới LONG_GAP_MS không chạm hai tiêu chí
+    # trên, nhưng cộng lại thì cả phần thấp hẳn so với tốc độ bình thường của camera, tức là có hạt không được ghi đủ hình.
+    measured = summary.get("fps_measured")
+    scattered = bool(
+        "slow_seconds" in summary and frames >= SHORT_FRAMES and measured and measured < SHORT_SHARE * expected
+    )
+    if scattered and not any(kind in ("frames", "slow") for kind, _ in notes):
+        notes.append(
+            (
+                "frames",
+                f"Cả phần này chỉ đạt {measured:.1f} khung/giây (bình thường khoảng {rate_text(expected)}): hình bị mất "
+                "rải rác trong lúc ghi. Đóng bớt chương trình khác, kiểm tra Camo và cáp USB, rồi ghi lại nhóm này.",
             )
         )
     if frames:  # phần không có khung nào thì không đo được độ sáng

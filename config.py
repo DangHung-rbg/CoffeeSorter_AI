@@ -28,6 +28,8 @@ DEFAULTS = {
     "port": "COM3",
     "baud": 115200,
     "preview": True,
+    # Xoay hình camera trực tiếp theo chiều kim đồng hồ (0, 90, 180, 270) để băng tải chạy dọc ảnh.
+    "rotation": 0,
     "trigger_fraction": 0.8,
     "direction": "down",
     "detector_conf": 0.25,

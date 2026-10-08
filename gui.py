@@ -31,6 +31,7 @@ from PyQt6.QtWidgets import (
 )
 import config
 from storage import Store
+from pipeline import orient
 from video_thread import VideoAIThread
 from serial_manager import SerialManager
 
@@ -286,6 +287,15 @@ class MainWindow(QMainWindow):
         self.gate.setRange(5, 95)
         self.gate.setSuffix(" %")
         form.addRow("Vạch camera (% chiều cao ảnh):", self.gate)
+        self.rotation = QComboBox()
+        for label, degrees in (
+            ("Không xoay", 0),
+            ("Xoay 90° theo chiều kim đồng hồ", 90),
+            ("Xoay 180°", 180),
+            ("Xoay 90° ngược chiều kim đồng hồ", 270),
+        ):
+            self.rotation.addItem(label, degrees)
+        form.addRow("Xoay hình camera (để băng tải chạy dọc ảnh):", self.rotation)
         self.direction = QComboBox()
         self.direction.addItems(["Từ trên xuống", "Từ dưới lên"])
         form.addRow("Chiều hạt trong ảnh:", self.direction)
@@ -412,6 +422,7 @@ class MainWindow(QMainWindow):
         self.gate.setValue(s["trigger_fraction"] * 100)
         self.conf.setValue(s["group_conf"])
         self.direction.setCurrentIndex(0 if s["direction"] == "down" else 1)
+        self.rotation.setCurrentIndex(max(0, self.rotation.findData(s.get("rotation", 0))))
         self._set_lanes(s.get("lanes") or [])
         timings = s.get("timings", config.DEFAULTS["timings"])
         if not isinstance(timings, list) or len(timings) != 8:
@@ -424,6 +435,10 @@ class MainWindow(QMainWindow):
         if self.session_id is not None:
             return False
         s = copy.deepcopy(self.settings)
+        if self.lanes and self.rotation.currentData() != s.get("rotation", 0) and self.lanes == (s.get("lanes") or []):
+            # Vùng làn được vẽ trên hình ở hướng xoay cũ; đổi hướng xoay thì chúng không còn đúng chỗ.
+            self._set_lanes([])
+            self.append_log("Đã đổi hướng xoay hình nên vùng làn cũ bị xóa; hãy vẽ lại vùng làn.")
         s.update(
             camera=self.camera.text().strip(),
             detector=self.detector.text().strip(),
@@ -433,6 +448,7 @@ class MainWindow(QMainWindow):
             preview=self.preview.isChecked(),
             trigger_fraction=self.gate.value() / 100,
             direction="down" if self.direction.currentIndex() == 0 else "up",
+            rotation=self.rotation.currentData(),
             group_conf=self.conf.value(),
             lanes=self.lanes,
             timings=[[c.value() for c in cells] for cells in self.timing_inputs],
@@ -474,6 +490,8 @@ class MainWindow(QMainWindow):
         )
         ok, frame = cap.read()
         cap.release()
+        if ok and frame is not None and isinstance(source, int):
+            frame = orient(frame, self.rotation.currentData())
         if not ok or frame is None:
             QMessageBox.critical(
                 self, "Không lấy được ảnh", f"Không đọc được ảnh từ camera/video: {source}"

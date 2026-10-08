@@ -12,6 +12,17 @@ from domain import LaneTracker, lane_at, route_from_probabilities
 from storage import now
 
 MAX_WIDTH = 960
+ROTATIONS = {
+    90: cv2.ROTATE_90_CLOCKWISE,
+    180: cv2.ROTATE_180,
+    270: cv2.ROTATE_90_COUNTERCLOCKWISE,
+}
+
+
+def orient(frame, rotation):
+    """Xoay hình vừa đọc từ camera theo cài đặt; áp dụng ở nơi đọc camera, trước mọi xử lý và trước khi ghi clip."""
+    code = ROTATIONS.get(rotation)
+    return frame if code is None else cv2.rotate(frame, code)
 
 
 def fit_width(frame):

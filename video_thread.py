@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 from PyQt6.QtCore import QThread, pyqtSignal
 from ai_engine import CoffeeAI
-from pipeline import FramePipeline, draw_guides, fit_width
+from pipeline import FramePipeline, draw_guides, fit_width, orient
 
 
 def camera_preview(frame, settings):
@@ -169,6 +169,7 @@ class VideoAIThread(QThread):
         if result is None:
             return None
         seq, frame, received = result
+        frame = orient(frame, self.settings.get("rotation", 0))
         return seq, camera_preview(frame, self.settings), received
 
     def run(self):
@@ -214,6 +215,7 @@ class VideoAIThread(QThread):
                         break
                     sequence, frame, received = result
                     self.live.check()
+                    frame = orient(frame, self.settings.get("rotation", 0))
                 else:
                     ok, frame = self.cap.read()
                     if not ok:

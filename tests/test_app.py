@@ -1,4 +1,4 @@
-import sys, unittest, tempfile, csv, time, threading
+import sys, unittest, tempfile, csv, time, threading, json
 from pathlib import Path
 from unittest.mock import patch
 import numpy as np
@@ -118,6 +118,57 @@ class DomainTests(unittest.TestCase):
             worker.ai.y = y
             worker.process_frame(np.zeros((100, 400, 3), np.uint8))
         self.assertEqual([e["lane"] for e in events], [1, 2])
+
+
+class RotationTests(unittest.TestCase):
+    def test_orient_turns_the_frame_clockwise_and_leaves_unknown_values_alone(self):
+        from pipeline import orient
+
+        frame = np.arange(6, dtype=np.uint8).reshape(2, 3)  # [[0,1,2],[3,4,5]]
+        self.assertIs(orient(frame, 0), frame)
+        self.assertIs(orient(frame, 45), frame)
+        self.assertEqual(orient(frame, 90).tolist(), [[3, 0], [4, 1], [5, 2]])
+        self.assertEqual(orient(frame, 180).tolist(), [[5, 4, 3], [2, 1, 0]])
+        self.assertEqual(orient(frame, 270).tolist(), [[2, 5], [1, 4], [0, 3]])
+
+    def test_live_preview_is_rotated_before_guides_are_drawn(self):
+        from PyQt6.QtCore import QCoreApplication
+
+        app = QCoreApplication.instance() or QCoreApplication([])
+        settings = dict(config.DEFAULTS, rotation=90)
+        worker = VideoAIThread(settings)
+
+        class Live:
+            def snapshot(self, after):
+                return 1, np.zeros((720, 1280, 3), np.uint8), 0.0
+
+        worker.live = Live()
+        _, shown, _ = worker.preview_frame(0)
+        self.assertEqual(shown.shape[:2], (1280, 720))  # hình ngang 1280x720 thành hình đứng
+
+    def test_rotation_is_saved_and_changing_it_clears_lanes_drawn_for_the_old_view(self):
+        import os
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        import gui
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as folder:
+            data = Path(folder)
+            lanes = [[[0.1, 0.1], [0.4, 0.1], [0.4, 0.9], [0.1, 0.9]]]
+            (data / "settings.json").write_text(json.dumps({"lanes": lanes}), encoding="utf-8")
+            with patch.object(config, "DATA_DIR", data), patch.object(config, "SETTINGS_PATH", data / "settings.json"):
+                window = gui.MainWindow(db_path=data / "t.sqlite3")
+                self.assertEqual((window.rotation.currentData(), window.lanes), (0, lanes))
+                window.rotation.setCurrentIndex(window.rotation.findData(90))
+                self.assertTrue(window.apply_config())
+                saved = json.loads((data / "settings.json").read_text(encoding="utf-8"))
+                self.assertEqual((saved["rotation"], saved["lanes"]), (90, []))
+                window.store.close()
+                again = gui.MainWindow(db_path=data / "t.sqlite3")
+                self.assertEqual(again.rotation.currentData(), 90)
+                again.store.close()
 
 
 class StorageTests(unittest.TestCase):

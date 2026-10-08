@@ -158,3 +158,45 @@ Chạy lại kiểm tra Python:
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v
 ```
+
+## 8. Quay video dữ liệu (`QUAY_VIDEO.bat`)
+
+Công cụ riêng để ghi lại đúng khung hình app nhận từ camera (Camo), dùng làm dữ liệu train. Không chạy AI,
+không cần ESP32. Đóng app Coffee Sorter trước khi mở, vì hai chương trình không dùng chung camera được.
+
+1. Chạy `QUAY_VIDEO.bat`, nhập **Camera ID** giống trong app, bấm **MỞ CAMERA**.
+2. Hình phải **DỌC** (cao hơn rộng), kín khung, băng tải chạy **từ trên xuống dưới**. Nếu nhật ký ghi `NGANG`
+   hoặc thanh trạng thái báo `HÌNH CÓ VIỀN ĐEN`: sửa trong Camo (xoay/cắt hình), rồi **ĐÓNG CAMERA** và mở lại.
+   Viền xanh mảnh quanh hình xem trước chỉ để thấy mép hình; nó không nằm trong file.
+3. Mỗi clip là **một nhóm hạt**: chọn nhóm, nhập số hạt thả vào, **BẮT ĐẦU GHI**, chờ dòng trạng thái đỏ
+   `ĐANG GHI` và số khung trong dòng đó bắt đầu tăng rồi mới thả hạt, **DỪNG GHI**. Đầu mỗi buổi ghi một clip
+   **Băng tải trống** trước.
+   Thanh trạng thái nền đỏ = đang ghi, đang có sự cố, hoặc clip vừa rồi phải ghi lại.
+4. Sau clip có hạt: gõ **số hạt nhặt lại** rồi Enter (với clip sạch, ô đã sẵn con trỏ). Số lệch thì ghi lý do vào ô
+   *Ghi chú sau khi ghi*. Không đếm được: **KHÔNG ĐẾM ĐƯỢC**. Clip hỏng (nhầm nhóm, hạt rơi…): **CLIP HỎNG – BỎ**
+   (công cụ hỏi lại một lần) rồi ghi lại nhóm đó; công cụ chỉ đánh dấu, không bao giờ xóa hay đổi tên file.
+5. Dòng `CẦN SỬA` trong nhật ký nghĩa là clip có vấn đề (mất phần đầu/phần cuối, mất khung, camera chậm dưới
+   khoảng 28,5 khung/giây, hình đứng yên, camera treo, ảnh đen, viền đen…). Khi đó công cụ hiện **hộp cảnh báo
+   phải bấm mới tắt**, dòng trạng thái giữ lời nhắc đỏ `CLIP VỪA GHI CẦN SỬA` cho tới clip sau, và nếu vẫn muốn
+   lưu số hạt thì bị hỏi lại (`Vẫn dùng, lưu số` / `Trở lại`). Đọc lý do, sửa, rồi ghi lại nhóm đó.
+6. Clip **tự dừng** giữa chừng (ổ đĩa còn dưới 1 GB, không ghi được file, camera mất hình hoặc treo): có tiếng báo,
+   hộp cảnh báo `Clip bị cắt` và lời nhắc đỏ `CLIP VỪA RỒI BỊ CẮT`. **Dừng thả hạt ngay**; hạt thả sau lúc đó không
+   được ghi. Xử lý sự cố rồi ghi lại nhóm đó từ đầu. Tiếng báo cũng kêu khi có sự cố trong lúc đang ghi.
+7. Trong một buổi mọi clip phải cùng cỡ hình; đổi Camo giữa buổi thì đặt tên buổi mới.
+
+Mỗi clip nằm trong `belt-videos\<tên buổi>\` gồm `<nhóm>_<ngày-giờ>.avi` (MJPEG, đúng từng khung),
+`.csv` (thời điểm, độ sáng từng khung), `.json` (nhóm, số hạt, cảnh báo, mã SHA-256) và `.jpg` (khung đầu tiên,
+để so khung hình bằng mắt). Clip dài tự cắt thành nhiều phần `_p02`, `_p03`…: **số hạt (`count_in`,
+`count_out`) là của cả clip** – tất cả file có cùng giá trị `clip` – không phải của từng file
+(`count_scope` = `clip`, `parts_total` = số phần). Giây trong `.csv` của mỗi phần bắt đầu từ 0; `seconds_offset`
+trong `.json` cho biết phần đó bắt đầu sau khung đầu tiên của clip bao nhiêu giây.
+
+**Khi làm dữ liệu, bỏ qua** clip có `usable: false`, `status: recording` (chưa đóng xong), `ended_by` khác
+`stop`/`rollover`, hoặc có `flagged: true` / `warnings` không rỗng. `flagged` là dấu của cả clip (mọi phần đều
+mang): nó là `true` khi file có cảnh báo trong `warnings`, hoặc khi cửa sổ thấy sự cố lúc đang ghi (liệt kê trong
+`live_alarms`). Clip có dấu mà người ghi vẫn bấm `Vẫn dùng, lưu số` thì có thêm `kept_flagged: true`: đọc
+`warnings` và `live_alarms` rồi mới quyết định dùng hay không. Vài số đo đi kèm: `leading_gap_ms` (từ lúc bấm
+BẮT ĐẦU GHI tới khung đầu tiên được lưu), `trailing_gap_ms` (camera đứng bao lâu ngay trước khi dừng),
+`estimated_missing_frames` và `expected_fps` (số khung ước lượng bị mất so với tốc độ bình thường của camera).
+Nếu file `.json` bị chương trình khác giữ quá lâu, mã SHA-256 được lưu ra file `.sha256` cạnh clip và nhật ký có
+dòng `LƯU Ý: chưa ghi được mã kiểm tra…`.

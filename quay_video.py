@@ -4,6 +4,7 @@ import collections
 import csv
 import hashlib
 import json
+import os
 import queue
 import shutil
 import statistics
@@ -23,6 +24,7 @@ from PyQt6.QtWidgets import (
     QApplication,
     QComboBox,
     QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
@@ -69,10 +71,17 @@ BLACK_PICTURE = 5.0  # độ sáng trung bình dưới mức này: ảnh đen (�
 LEADING_GAP_MS = 400  # từ lúc bấm BẮT ĐẦU GHI tới khung đầu tiên được lưu lâu hơn mức này: phần đầu clip coi như mất
 TRAILING_GAP_MS = 200  # camera đứng lâu hơn mức này ngay trước khi dừng thì phần cuối clip coi như mất
 FROZEN_FRAMES = 15  # số khung giống hệt nhau liên tiếp để báo "hình đứng yên" ngay trên màn hình
-# Camera của app đưa 29,3–30,0 khung/giây (ket_qua_camera.txt): thấp hơn 95 % mức bình thường (28,5 với camera
-# 30 khung/giây) là đang mất khung. Dùng cho cả cảnh báo trong .json lẫn báo động ngay trên màn hình.
+# MỘT tiêu chí "camera chậm" cho cả báo động trên màn hình lẫn cảnh báo trong .json: tốc độ của một giây gần nhất
+# thấp hơn 95 % tốc độ BÌNH THƯỜNG của chính camera này, liên tục lâu hơn SLOW_SECONDS giây. Mức bình thường là tốc
+# độ đo được trong vài giây đầu xem trước (Camo qua Media Foundation đưa đều 29,4–29,5 khung/giây dù khai báo 30:
+# đó không phải là mất khung), chứ không phải con số camera tự khai. Vài khung tới trễ hay rớt lẻ tẻ không đủ để báo.
 SLOW_SHARE = 0.95
-SLOW_SECONDS = 2.0  # chậm liên tục lâu hơn ngần này giây mới báo động trên màn hình
+SLOW_SECONDS = 2.0  # chậm liên tục lâu hơn ngần này giây (tính bằng thời điểm của chính các khung) mới là "camera chậm"
+LONG_GAP_MS = 200  # một khoảng trống dài hơn mức này giữa hai khung là mất khung thật
+RATE_SKIP = 15  # bỏ ngần này khung ngay sau khi mở camera (driver còn đang khởi động) rồi mới đo tốc độ bình thường
+RATE_BLOCK = 30  # đo theo từng đoạn ngần này khung ...
+RATE_BLOCKS = 5  # ... và đo xong sau ngần này đoạn (khoảng 5 giây xem trước)
+DRIFT_LIMIT = 12.0  # độ sáng trung bình từng giây trôi quá mức này trong một clip: phơi sáng chưa khóa hoặc đèn thay đổi
 STALL_SECONDS = 2.0  # không có khung mới trong ngần này giây: camera treo
 OPEN_TIMEOUT = 15.0
 CLOSE_WAIT = 5.0  # khi đóng cửa sổ: chờ luồng camera tối đa ngần này giây rồi tự đóng clip
@@ -85,6 +94,10 @@ BUSY_NOTICE = 0.5  # mở/đóng file của clip lâu hơn ngần này giây th�
 # Mọi lần đọc-sửa-ghi file .json đều giữ khóa này: số hạt nhặt lại (luồng giao diện) và mã kiểm tra
 # (luồng phụ) ghi vào cùng một file, không được đè mất nhau.
 SUMMARY_LOCK = threading.RLock()
+# Nội dung các file .json đã đọc, theo đường dẫn: ((giờ sửa, cỡ file), nội dung hoặc None nếu không đọc được).
+# Nhờ nó, lúc bấm BẮT ĐẦU GHI không phải đọc lại hàng trăm file của buổi (mỗi file gần 1 ms, ba lượt): clip
+# từng bắt đầu trễ gần một giây vì chính việc đó. Chỉ file đã đổi mới được đọc lại.
+SUMMARY_CACHE = {}
 STATUS_ALARM = "background:#b00020;color:white;font-weight:bold;padding:4px;"
 STATUS_PLAIN = "padding:4px;"
 PREVIEW_BORDER = 2
@@ -99,11 +112,18 @@ CUT_REASONS = {
     "window_closed": "cửa sổ bị đóng",
     "disk_full": "ổ đĩa gần đầy",
     "write_error": "không ghi được vào ổ đĩa",
+    "size_changed": "camera đổi cỡ hình giữa clip",
 }
+BELT_DIRECTION = "top_to_bottom"  # hướng hạt chạy trong mọi clip ghi bằng công cụ này, bất kể app đang đặt gì
+DIRECTION_TEXT = "Hạt phải chạy từ TRÊN xuống DƯỚI trong hình."
 
 
 class WriteFailed(RuntimeError):
     """File video không lớn thêm dù vẫn đang ghi: ổ đĩa đầy hoặc mất kết nối."""
+
+
+class SizeChanged(RuntimeError):
+    """Camera đổi độ phân giải giữa clip: clip dừng với lý do riêng, camera vẫn chạy."""
 
 
 def safe_name(text):
@@ -154,6 +174,7 @@ def save_summary(path, summary):
 def store_summary(path, summary):
     """Ghi có khóa và thử lại: Windows từ chối đổi tên khi chương trình khác (diệt virus, đồng bộ) đang mở file."""
     with SUMMARY_LOCK:
+        SUMMARY_CACHE.pop(cache_key(path), None)  # bản đã nhớ của file này hết đúng, kể cả khi lần ghi thất bại giữa chừng
         for attempt in range(SAVE_TRIES):
             try:
                 return save_summary(path, summary)
@@ -177,15 +198,24 @@ def update_summary(path, **fields):
 
 
 def error_text(exc):
-    """Lỗi của hệ thống nói ngắn gọn cho người dùng: không kèm hai đường dẫn dài và mã lỗi tiếng Anh."""
+    """Lỗi của hệ thống nói ngắn gọn cho người dùng, bằng tiếng Việt: không kèm đường dẫn dài hay câu tiếng Anh của Windows."""
+    system = getattr(exc, "winerror", None) if isinstance(exc, OSError) else None
+    if system == 21:  # Windows báo "thiết bị chưa sẵn sàng" dưới dạng một lỗi quyền truy cập
+        return "ổ đĩa chưa sẵn sàng"
     if isinstance(exc, PermissionError):
         return "file đang bị chương trình khác giữ hoặc không được phép ghi"
     if isinstance(exc, FileNotFoundError):
         return "không tìm thấy file hoặc thư mục"
     if isinstance(exc, json.JSONDecodeError):
         return "file .json bị hỏng, không đọc được"
-    if isinstance(exc, OSError) and exc.strerror:
-        return exc.strerror
+    if isinstance(exc, OSError) and (exc.errno is not None or system is not None):
+        if isinstance(exc, FileExistsError) or system == 183:
+            return "đã có một file trùng tên ở đường dẫn này (không phải thư mục)"
+        if isinstance(exc, NotADirectoryError) or system == 267:
+            return "đường dẫn này không phải là thư mục"
+        if system in (39, 112) or exc.errno == 28:
+            return "ổ đĩa đã đầy"
+        return f"lỗi hệ thống (mã {system or exc.errno})"
     return str(exc)
 
 
@@ -224,25 +254,58 @@ def add_hash(json_path, events=None):
         events.put(("hash_failed", avi.name, sidecar.name if sidecar else None))
 
 
+def cache_key(path):
+    return os.path.normcase(os.path.abspath(path))
+
+
+def folder_summaries(folder, prefix=""):
+    """[(đường dẫn, nội dung .json hoặc None nếu không đọc được)] của thư mục, xếp theo tên; `prefix`: chỉ các file
+    có tên bắt đầu như vậy. Mỗi file chỉ được đọc lại khi giờ sửa hoặc cỡ của nó đổi (xem SUMMARY_CACHE); nội dung
+    trả về là bản dùng chung, người gọi không được sửa."""
+    try:
+        with os.scandir(folder) as listing:
+            entries = [entry for entry in listing if entry.name.lower().endswith(".json") and entry.name.startswith(prefix)]
+    except OSError:
+        return []
+    found = []
+    for entry in entries:
+        key = cache_key(entry.path)
+        try:
+            info = entry.stat()
+            mark = (info.st_mtime_ns, info.st_size)
+        except OSError:
+            mark = None
+        cached = SUMMARY_CACHE.get(key)
+        if cached is None or mark is None or cached[0] != mark:
+            try:
+                summary = read_summary(entry.path)
+                if not isinstance(summary, dict):
+                    summary = None
+            except (OSError, ValueError):
+                summary = None
+            cached = (mark, summary)
+            if mark is not None:
+                SUMMARY_CACHE[key] = cached
+        found.append((Path(entry.path), cached[1]))
+    return sorted(found, key=lambda item: item[0])
+
+
 def unfinished_clips(folder):
     """Clip mà chương trình bị tắt giữa lúc ghi: .json còn trạng thái 'recording'."""
     found = []
-    for path in sorted(Path(folder).glob("*.json")):
-        try:
-            if read_summary(path).get("status") == "recording":
-                found.append(path.with_suffix(".avi").name)
-        except (OSError, ValueError):
+    for path, summary in folder_summaries(folder):
+        if summary is None:
             found.append(path.name)
+        elif summary.get("status") == "recording":
+            found.append(path.with_suffix(".avi").name)
     return found
 
 
 def uncounted_clips(folder):
     """Clip có hạt đã ghi xong nhưng chưa có số hạt nhặt lại và cũng không có ghi chú vì sao."""
     found = []
-    for path in sorted(Path(folder).glob("*.json")):
-        try:
-            summary = read_summary(path)
-        except (OSError, ValueError):
+    for path, summary in folder_summaries(folder):
+        if summary is None:
             continue
         if (
             summary.get("status") == "complete"
@@ -259,11 +322,10 @@ def uncounted_clips(folder):
 def session_size(folder):
     """Cỡ hình của clip hoàn chỉnh đầu tiên trong buổi: (rộng, cao, tên file) hoặc None nếu buổi chưa có clip nào."""
     best = None
-    for path in Path(folder).glob("*.json"):
+    for path, summary in folder_summaries(folder):
         try:
-            summary = read_summary(path)
             size = (int(summary["width"]), int(summary["height"]))
-        except (OSError, ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError):
             continue
         if summary.get("status") != "complete":
             continue
@@ -275,10 +337,8 @@ def session_size(folder):
 
 def usable_empty_clip(folder, size):
     """Clip băng tải trống mới nhất dùng làm mốc được: đã đóng đúng, không cảnh báo, cùng cỡ hình với camera."""
-    for path in sorted(Path(folder).glob(f"{EMPTY_GROUP}_*.json"), reverse=True):
-        try:
-            summary = read_summary(path)
-        except (OSError, ValueError):
+    for path, summary in reversed(folder_summaries(folder, f"{EMPTY_GROUP}_")):
+        if summary is None:
             continue
         if (
             summary.get("status") == "complete"
@@ -338,24 +398,137 @@ def inner_region(shape, border):
 def missing_frames(gaps, period):
     """Ước lượng số khung camera không đưa tới: so thời gian trôi qua với số khung nhận được, từng đoạn 30 khung.
 
-    Đếm theo đoạn chứ không theo từng khoảng trống: camera chạy chậm đều (22 khung/giây) không có khoảng trống
-    nào dài bất thường nhưng vẫn mất khung; còn một khung chỉ tới trễ thì được bù lại ngay trong đoạn đó.
+    `period` là chu kỳ BÌNH THƯỜNG của camera (1 / tốc độ bình thường). Đếm theo đoạn chứ không theo từng khoảng
+    trống: camera chạy chậm đều (22 khung/giây) không có khoảng trống nào dài bất thường nhưng vẫn mất khung; còn
+    một khung chỉ tới trễ thì được bù lại ngay trong đoạn đó. Đoạn thiếu chưa tới nửa khung thì không tính (tốc độ
+    camera xê dịch dưới 1,7 % quanh mức bình thường không phải là mất khung).
     """
     if period <= 0:
         return 0
     starts = list(range(0, len(gaps), 30))
     if len(starts) > 1 and len(gaps) - starts[-1] < 15:
         starts.pop()  # đoạn cuối quá ngắn thì gộp vào đoạn trước
-    missing = 0
+    missing = 0.0
     for index, start in enumerate(starts):
         window = gaps[start : starts[index + 1] if index + 1 < len(starts) else len(gaps)]
-        missing += max(0, round(sum(window) / period) - len(window))
-    return missing
+        short = sum(window) / period - len(window)
+        if short >= 0.5:
+            missing += short
+    return int(round(missing))
+
+
+def measured_rate(gaps):
+    """Tốc độ thật của camera (khung/giây) từ các khoảng giữa những khung liên tiếp; None nếu chưa đủ một đoạn.
+
+    Tính trung bình (số khung / thời gian) chứ không lấy chu kỳ hay gặp nhất: camera ảo đều đặn bỏ một khung mỗi
+    vài giây thì tốc độ bình thường của nó phải gồm cả những lần bỏ đó. Chia thành từng đoạn RATE_BLOCK khung và
+    bỏ các đoạn lệch quá 5 % so với đoạn điển hình (camera khựng một nhịp, rồi dồn khung): một lần khựng trong
+    lúc đo không làm sai mức bình thường.
+    """
+    blocks = [gaps[start : start + RATE_BLOCK] for start in range(0, len(gaps) - RATE_BLOCK + 1, RATE_BLOCK)]
+    blocks = [block for block in blocks if sum(block) > 0]
+    if not blocks:
+        return None
+    rates = [len(block) / sum(block) for block in blocks]
+    typical = statistics.median(rates)
+    kept = [block for block, rate in zip(blocks, rates) if SLOW_SHARE * typical <= rate <= typical / SLOW_SHARE]
+    if not kept:
+        return typical
+    return sum(len(block) for block in kept) / sum(sum(block) for block in kept)
+
+
+def normal_rate(reported, measured=None):
+    """(tốc độ bình thường của camera, nguồn): mức để so khi tìm khung bị mất.
+
+    Là tốc độ ĐO ĐƯỢC lúc xem trước nếu nó nằm trong 5 % quanh số camera khai báo, hoặc quanh 30 khung/giây mà
+    app vẫn nhận (camera khai 60 nhưng thật ra đưa 30): nguồn 'measured', và không bao giờ cao hơn mức đối chiếu.
+    Đo được một tốc độ lệch xa hơn (camera 30 chỉ đưa 27) thì đó là camera đang chậm chứ không phải mức bình
+    thường: giữ số camera khai báo ('reported'); số khai vô lý hoặc không có thì 30 như app đã đo ('nominal').
+    """
+    claimed = float(reported) if reported and 20 <= reported <= 120 else None
+    if measured:
+        for reference in (claimed, NOMINAL_FPS):
+            if reference and SLOW_SHARE * reference <= measured <= reference / SLOW_SHARE:
+                return min(float(measured), reference), "measured"
+    return (claimed, "reported") if claimed else (NOMINAL_FPS, "nominal")
 
 
 def expected_rate(reported):
-    """Tốc độ khung bình thường của camera: số chính camera khai báo nếu hợp lý, không thì 30 như app đã đo."""
-    return float(reported) if reported and 20 <= reported <= 120 else NOMINAL_FPS
+    """Tốc độ khung bình thường khi chưa đo được gì: số chính camera khai báo nếu hợp lý, không thì 30 như app đã đo."""
+    return normal_rate(reported)[0]
+
+
+def camera_slow(seconds):
+    """TIÊU CHÍ DUY NHẤT cho "camera chậm, đang mất khung": camera đã chậm liên tục `seconds` giây (số đo của
+    RateWatch). Dòng trạng thái lúc đang ghi và cảnh báo trong .json cùng gọi hàm này với cùng một số đo, nên không
+    bao giờ nói khác nhau."""
+    return bool(seconds) and seconds > SLOW_SECONDS
+
+
+def rate_text(rate):
+    """Tốc độ khung viết gọn: 30, 29.4."""
+    return f"{rate:.1f}".rstrip("0").rstrip(".")
+
+
+class RateWatch:
+    """Theo dõi tốc độ camera bằng thời điểm của chính các khung, so với tốc độ bình thường `expected`.
+
+    `rate`: tốc độ của khoảng một giây gần nhất. Camera "đang chậm" khi `rate` dưới 95 % mức bình thường;
+    `slow_for` là số giây nó đã chậm liên tục tới lúc này, `longest` là quãng chậm dài nhất từ đầu và `longest_fps`
+    là tốc độ thấp nhất trong quãng đó. Khi chưa có đủ một giây khung (đầu clip), phần còn thiếu được coi như
+    camera đã chạy đúng tốc độ bình thường.
+    """
+
+    def __init__(self, expected):
+        self.expected = float(expected)
+        self.size = max(2, round(self.expected))  # số khoảng giữa hai khung trong khoảng một giây
+        self.gaps = collections.deque()
+        self.total = 0.0
+        self.clock = 0.0
+        self.rate = None
+        self.since = None  # lúc quãng chậm hiện tại bắt đầu (theo `clock`)
+        self.low = None  # tốc độ thấp nhất trong quãng chậm hiện tại
+        self.slow_for = 0.0
+        self.longest = 0.0
+        self.longest_fps = None
+
+    def add(self, gap):
+        self.gaps.append(gap)
+        self.total += gap
+        self.clock += gap
+        if len(self.gaps) > self.size:
+            self.total -= self.gaps.popleft()
+        span = self.total + (self.size - len(self.gaps)) / self.expected
+        self.rate = self.size / span if span > 0 else self.expected
+        if self.rate < SLOW_SHARE * self.expected:
+            if self.since is None:
+                self.since, self.low = self.clock, self.rate
+            self.low = min(self.low, self.rate)
+            self.slow_for = self.clock - self.since
+            if self.slow_for > self.longest:
+                self.longest, self.longest_fps = self.slow_for, self.low
+        else:
+            self.since, self.slow_for = None, 0.0
+
+
+def brightness_drift(values, window):
+    """(trôi chậm, nhấp nháy nhanh) của độ sáng trung bình từng khung, với `window` = số khung trong một giây.
+
+    Trôi chậm: chênh lệch lớn nhất giữa các trung bình trượt một giây; đó mới là dấu hiệu phơi sáng chưa khóa
+    hoặc đèn thay đổi. Nhấp nháy nhanh: khoảng dao động của từng khung quanh trung bình một giây của nó (đèn nhấp
+    nháy theo điện lưới giao thoa với tốc độ khung cho ra một gợn khoảng 1 Hz, cỡ 10 % độ sáng): hình vẫn dùng
+    được, và khóa phơi sáng không sửa được nó.
+    """
+    count = len(values)
+    window = max(1, min(int(window), count))
+    if count < 2:
+        return 0.0, 0.0
+    series = np.asarray(values, dtype=np.float64)
+    total = np.concatenate(([0.0], np.cumsum(series)))
+    smooth = (total[window:] - total[:-window]) / window  # smooth[i] = trung bình của các khung i .. i+window-1
+    centre = (window - 1) // 2
+    ripple = series[centre : centre + len(smooth)] - smooth
+    return float(smooth.max() - smooth.min()), float(ripple.max() - ripple.min())
 
 
 def landscape_text(width, height):
@@ -387,8 +560,12 @@ def camera_facts(cap):
     return facts
 
 
-def warnings_for(summary):
-    """Những điều cần sửa trước khi ghi tiếp; rỗng nghĩa là clip dùng được."""
+def warning_notes(summary):
+    """[(loại, câu)] những điều cần sửa trước khi ghi tiếp; rỗng nghĩa là clip dùng được.
+
+    `loại` là tên ngắn cố định của nguyên nhân (ghi vào `warning_kinds` của .json): cửa sổ dùng nó để không kể hai
+    lần cùng một sự cố mà nó đã thấy lúc đang ghi.
+    """
     notes = []
     frames = summary["frames"]
     ended = summary.get("ended_by")
@@ -396,69 +573,125 @@ def warnings_for(summary):
     if ended not in ("stop", "rollover"):
         reason = CUT_REASONS.get(ended, str(ended))
         if summary.get("group") == EMPTY_GROUP:  # clip băng tải trống không có số hạt nào để nói tới
-            notes.append(f"Clip bị cắt giữa chừng ({reason}); hãy ghi lại clip băng tải trống này từ đầu.")
+            notes.append(("cut", f"Clip bị cắt giữa chừng ({reason}); hãy ghi lại clip băng tải trống này từ đầu."))
         else:
             notes.append(
-                f"Clip bị cắt giữa chừng ({reason}); video không còn đủ số hạt đã thả, hãy ghi lại nhóm này từ đầu."
+                ("cut", f"Clip bị cắt giữa chừng ({reason}); video không còn đủ số hạt đã thả, hãy ghi lại nhóm này từ đầu.")
             )
     if summary.get("stored_frames") != frames:
         notes.append(
-            f"FILE VIDEO HỎNG: chỉ lưu được {summary.get('stored_frames')}/{frames} khung; kiểm tra ổ đĩa và ghi lại clip này."
+            (
+                "broken_file",
+                f"FILE VIDEO HỎNG: chỉ lưu được {summary.get('stored_frames')}/{frames} khung; kiểm tra ổ đĩa và ghi lại clip này.",
+            )
         )
     # Phần sau của một clip dài có thể rất ngắn mà clip vẫn đủ dài.
     if frames < 30 and ended != "rollover" and part == 1:
-        notes.append("Clip quá ngắn (dưới 30 khung hình).")
+        notes.append(("short", "Clip quá ngắn (dưới 30 khung hình)."))
     lead = summary.get("leading_gap_ms") or 0
     if lead > LEADING_GAP_MS:
         notes.append(
-            f"Camera đứng hình {lead / 1000:.1f} giây ngay sau khi bấm BẮT ĐẦU GHI (hoặc ổ đĩa mở file chậm); "
-            "phần đầu clip không được ghi. Hãy ghi lại nhóm này."
+            (
+                "lost_head",
+                f"Camera đứng hình {lead / 1000:.1f} giây ngay sau khi bấm BẮT ĐẦU GHI (hoặc ổ đĩa mở file chậm); "
+                "phần đầu clip không được ghi. Hãy ghi lại nhóm này.",
+            )
         )
     tail = summary.get("trailing_gap_ms") or 0
     if tail > TRAILING_GAP_MS:
         notes.append(
-            f"Camera đứng hình {tail / 1000:.1f} giây ngay trước khi dừng; phần cuối clip không được ghi. Hãy ghi lại nhóm này."
+            (
+                "lost_tail",
+                f"Camera đứng hình {tail / 1000:.1f} giây ngay trước khi dừng; phần cuối clip không được ghi. "
+                "Hãy ghi lại nhóm này.",
+            )
         )
+    # Mất khung: cùng một tiêu chí với báo động trên màn hình lúc đang ghi (camera_slow trên số đo của RateWatch,
+    # và một khoảng trống dài hơn LONG_GAP_MS). Số khung ước lượng bị mất chỉ là con số đi kèm, tự nó không đánh dấu
+    # clip: camera chạy đều ở tốc độ bình thường của nó thì không mất gì.
+    expected = summary.get("expected_fps") or NOMINAL_FPS
+    if "slow_seconds" in summary:
+        slow, slow_fps = camera_slow(summary["slow_seconds"]), summary.get("slow_fps")
+        spell = f" suốt {summary['slow_seconds']:.0f} giây liền"
+    else:  # .json của bản cũ chỉ có tốc độ trung bình của cả phần
+        slow_fps, spell = summary.get("fps_measured"), ""
+        slow = bool(frames and slow_fps and slow_fps < SLOW_SHARE * expected)
     missing = summary.get("estimated_missing_frames", 0)
     gap = summary.get("longest_gap_ms", 0)
-    if missing > max(1, frames // 100) or (missing and gap > 200):
+    if missing and (slow or gap > LONG_GAP_MS):
         notes.append(
-            f"Mất khoảng {missing} khung hình (khoảng trống dài nhất {gap:.0f} ms); "
-            "đóng bớt chương trình khác, kiểm tra Camo và cáp USB."
+            (
+                "frames",
+                f"Mất khoảng {missing} khung hình (khoảng trống dài nhất {gap:.0f} ms); "
+                "đóng bớt chương trình khác, kiểm tra Camo và cáp USB.",
+            )
         )
-    elif gap > 200:
-        notes.append(f"Camera ngừng đưa hình {gap:.0f} ms giữa hai khung; kiểm tra Camo và cáp USB.")
+    elif gap > LONG_GAP_MS:
+        notes.append(("frames", f"Camera ngừng đưa hình {gap:.0f} ms giữa hai khung; kiểm tra Camo và cáp USB."))
     if summary.get("longest_identical_run", 0) >= 3:
         notes.append(
-            f"Hình đứng yên {summary['longest_identical_run']} khung liên tiếp (Camo treo hoặc điện thoại khóa màn hình)."
+            (
+                "frozen",
+                f"Hình đứng yên {summary['longest_identical_run']} khung liên tiếp (Camo treo hoặc điện thoại khóa màn hình).",
+            )
         )
-    expected = summary.get("expected_fps") or NOMINAL_FPS
-    if frames and summary["fps_measured"] and summary["fps_measured"] < SLOW_SHARE * expected:
+    if slow:
         notes.append(
-            f"Camera chỉ đưa {summary['fps_measured']} khung/giây (bình thường khoảng {expected:.0f}); "
-            "đóng bớt chương trình khác, kiểm tra Camo và cáp USB."
+            (
+                "slow",
+                f"Camera chỉ đưa {slow_fps} khung/giây (bình thường khoảng {rate_text(expected)}){spell}; "
+                "đóng bớt chương trình khác, kiểm tra Camo và cáp USB.",
+            )
         )
     if frames:  # phần không có khung nào thì không đo được độ sáng
         blackout = summary["brightness_min"] < BLACK_PICTURE  # có lúc hình tắt hẳn
         if summary["brightness_mean"] < BLACK_PICTURE:
-            notes.append("ẢNH ĐEN: điện thoại khóa màn hình, ống kính bị che hoặc Camo chưa kết nối.")
+            notes.append(("black", "ẢNH ĐEN: điện thoại khóa màn hình, ống kính bị che hoặc Camo chưa kết nối."))
         elif blackout:
             # Hình tắt giữa clip: lời khuyên "thêm đèn" hay "khóa phơi sáng" ở đây là sai.
-            notes.append("ẢNH ĐEN trong một phần clip: điện thoại khóa màn hình, ống kính bị che hoặc Camo mất kết nối.")
+            notes.append(
+                ("black", "ẢNH ĐEN trong một phần clip: điện thoại khóa màn hình, ống kính bị che hoặc Camo mất kết nối.")
+            )
         elif summary["brightness_mean"] < 60:
-            notes.append("Ảnh tối; thêm đèn hoặc tăng phơi sáng rồi khóa lại.")
+            notes.append(("dark", "Ảnh tối; thêm đèn hoặc tăng phơi sáng rồi khóa lại."))
         if summary["clipped_share_max"] > 0.05:
-            notes.append("Có vùng cháy sáng lớn; giảm phơi sáng hoặc che nguồn sáng chiếu thẳng.")
-        if not blackout and summary["brightness_max"] - summary["brightness_min"] > 12:
-            notes.append("Độ sáng thay đổi nhiều trong clip; phơi sáng chưa được khóa hoặc đèn thay đổi.")
+            notes.append(("clipped", "Có vùng cháy sáng lớn; giảm phơi sáng hoặc che nguồn sáng chiếu thẳng."))
+        # Chỉ độ sáng TRÔI CHẬM mới là phơi sáng chưa khóa; gợn nhanh của đèn thì xem remarks_for.
+        if not blackout and light_drift(summary) > DRIFT_LIMIT:
+            notes.append(("light", "Độ sáng thay đổi nhiều trong clip; phơi sáng chưa được khóa hoặc đèn thay đổi."))
     if (summary.get("black_border_share") or 0) > BORDER_SHARE:
-        notes.append(border_text(summary.get("black_border") or {}))
+        notes.append(("border", border_text(summary.get("black_border") or {})))
     width, height = summary.get("width"), summary.get("height")
     if width and height and width >= height:
-        notes.append(landscape_text(width, height))
+        notes.append(("landscape", landscape_text(width, height)))
     if summary.get("backend") == "DirectShow":
-        notes.append(DIRECTSHOW_TEXT)
+        notes.append(("directshow", DIRECTSHOW_TEXT))
     return notes
+
+
+def warnings_for(summary):
+    """Những điều cần sửa trước khi ghi tiếp; rỗng nghĩa là clip dùng được."""
+    return [text for _, text in warning_notes(summary)]
+
+
+def light_drift(summary):
+    """Độ sáng trôi chậm của clip; .json của bản cũ không có số này thì lấy khoảng sáng nhất – tối nhất như trước."""
+    drift = summary.get("brightness_drift")
+    return summary["brightness_max"] - summary["brightness_min"] if drift is None else drift
+
+
+def remarks_for(summary):
+    """Những điều nên biết nhưng KHÔNG làm clip thành CẦN SỬA (không đặt `flagged`); cửa sổ ghi chúng thành dòng LƯU Ý."""
+    remarks = []
+    if summary["frames"] and summary["brightness_min"] >= BLACK_PICTURE:
+        span = summary["brightness_max"] - summary["brightness_min"]
+        if span > DRIFT_LIMIT and light_drift(summary) <= DRIFT_LIMIT:
+            share = 100.0 * span / max(summary["brightness_mean"], 1.0)
+            remarks.append(
+                f"Ánh sáng nhấp nháy nhanh (độ sáng dao động khoảng {share:.0f} %): thường do đèn; thử đổi tốc độ "
+                "màn trập trong Camo hoặc dùng đèn khác. Clip vẫn dùng được."
+            )
+    return remarks
 
 
 class ClipWriter:
@@ -506,6 +739,11 @@ class ClipWriter:
         self.asked = asked
         self.lead = 0.0  # số giây từ lúc bấm BẮT ĐẦU GHI tới khung đầu tiên được lưu
         self.gaps = []
+        # Tốc độ bình thường của camera (đo lúc xem trước nếu luồng camera cho biết) và số đo "chậm" của phần này:
+        # dòng trạng thái lúc đang ghi đọc đúng hai giá trị `watch.longest` và `longest_gap` mà close() ghi vào .json.
+        self.expected, self.rate_source = normal_rate(self.info.get("camera_fps_reported"), self.info.get("camera_fps_measured"))
+        self.watch = RateWatch(self.expected)
+        self.longest_gap = 0.0
         self.brightness = []
         self.clipped = []
         self.previous = None
@@ -518,6 +756,17 @@ class ClipWriter:
         self.first_frame = None
         self.first_frame_error = None
         self.picture_job = None
+
+    def set_measured_rate(self, measured):
+        """Luồng camera vừa đo được tốc độ bình thường trong lúc phần này đang ghi (clip bắt đầu ngay sau khi mở
+        camera, lúc mới chỉ có số camera khai báo): tính lại số đo "chậm" từ đầu phần theo mức mới."""
+        self.info["camera_fps_measured"] = measured
+        expected, source = normal_rate(self.info.get("camera_fps_reported"), measured)
+        if (expected, source) != (self.expected, self.rate_source):
+            self.expected, self.rate_source = expected, source
+            self.watch = RateWatch(expected)
+            for gap in self.gaps:
+                self.watch.add(gap)
 
     def _header(self, **extra):
         summary = dict(self.info)
@@ -560,14 +809,17 @@ class ClipWriter:
     def write(self, frame, stamp):
         h, w = frame.shape[:2]
         if (w, h) != self.size:
-            raise RuntimeError("Camera đổi độ phân giải giữa clip; clip bị dừng.")
+            raise SizeChanged("Camera đổi độ phân giải giữa clip; clip bị dừng.")
         if self.first is None:
             self.first = stamp
             if self.asked is not None:
                 self.lead = stamp - self.asked
             self._first_frame(frame)
         if self.last is not None:
-            self.gaps.append(stamp - self.last)
+            gap = stamp - self.last
+            self.gaps.append(gap)
+            self.watch.add(gap)
+            self.longest_gap = max(self.longest_gap, gap)
         self.last = stamp
         whole = frame[::8, ::8]
         if self.region is None and self.frames < BORDER_FRAMES:
@@ -611,12 +863,8 @@ class ClipWriter:
         duration = (self.last - self.first) if self.frames > 1 else 0.0
         elapsed = sum(self.gaps)  # với phần 2 trở đi gồm cả khoảng trống ở chỗ nối
         period = statistics.median(self.gaps) if self.gaps else 0.0
-        # Hai cách đếm khung bị mất. Theo từng đoạn 30 khung, so với chu kỳ của chính clip: thấy được một quãng
-        # chậm ngắn. So cả clip với tốc độ bình thường của camera: thấy được clip chậm gần hết hoặc chậm đều
-        # (lúc đó chu kỳ của chính clip đã là chu kỳ chậm nên cách thứ nhất không thấy gì).
-        nominal = expected_rate(self.info.get("camera_fps_reported"))
-        windowed = missing_frames(self.gaps, period)
-        overall = max(0, round(elapsed * nominal) - len(self.gaps))
+        # Độ sáng: tách phần trôi chậm (trung bình từng giây) khỏi gợn nhanh của đèn.
+        drift, ripple = brightness_drift(self.brightness, round(self.expected))
         offset = None
         if self.first is not None:
             offset = round(self.first - self.clip_first, 6) if self.clip_first is not None else 0.0
@@ -632,11 +880,20 @@ class ClipWriter:
             clock_first=round(self.first, 6) if self.first is not None else None,
             clock_last=round(self.last, 6) if self.last is not None else None,
             fps_measured=round(len(self.gaps) / elapsed, 2) if elapsed > 0 else 0.0,
-            expected_fps=nominal,
+            # Tốc độ bình thường của camera và nó từ đâu ra: 'measured' (đo lúc xem trước), 'reported' (camera tự
+            # khai) hoặc 'nominal' (30, khi không có gì khác).
+            camera_fps_measured=self.info.get("camera_fps_measured"),
+            expected_fps=self.expected,
+            expected_fps_source=self.rate_source,
             frame_period_ms=round(period * 1000, 2),
-            longest_gap_ms=round(max(self.gaps, default=0.0) * 1000, 1),
-            # Khung bị mất nằm ở phía camera/Camo; chỉ thấy được qua thời gian giữa các khung.
-            estimated_missing_frames=int(max(windowed, overall)),
+            longest_gap_ms=round(self.longest_gap * 1000, 1),
+            # Quãng dài nhất mà camera chậm liên tục (tốc độ một giây dưới 95 % mức bình thường) và tốc độ trung bình
+            # trong quãng đó; dài hơn SLOW_SECONDS giây thì clip bị đánh dấu, y như báo động lúc đang ghi.
+            slow_seconds=round(self.watch.longest, 2),
+            slow_fps=round(self.watch.longest_fps, 1) if self.watch.longest_fps else None,
+            # Khung bị mất nằm ở phía camera/Camo; chỉ thấy được qua thời gian giữa các khung. So với tốc độ bình
+            # thường của camera, từng đoạn 30 khung: thấy được cả một quãng chậm ngắn lẫn clip chậm đều từ đầu tới cuối.
+            estimated_missing_frames=missing_frames(self.gaps, 1.0 / self.expected),
             leading_gap_ms=round(max(self.lead, 0.0) * 1000, 1),
             trailing_gap_ms=round(max(tail, 0.0) * 1000, 1),
             identical_frames=self.identical,
@@ -644,6 +901,8 @@ class ClipWriter:
             brightness_mean=round(sum(self.brightness) / max(len(self.brightness), 1), 2),
             brightness_min=round(min(self.brightness, default=0.0), 2),
             brightness_max=round(max(self.brightness, default=0.0), 2),
+            brightness_drift=round(drift, 2),
+            brightness_ripple=round(ripple, 2),
             clipped_share_max=round(max(self.clipped, default=0.0), 4),
             black_border=dict(self.border),
             black_border_share=self.border_share,
@@ -655,7 +914,10 @@ class ClipWriter:
             sha256=None,
             **extra,
         )
-        summary["warnings"] = warnings_for(summary)
+        notes = warning_notes(summary)
+        summary["warnings"] = [text for _, text in notes]
+        summary["warning_kinds"] = [kind for kind, _ in notes]  # tên ngắn của từng cảnh báo, cùng thứ tự
+        summary["remarks"] = remarks_for(summary)  # điều nên biết, không làm clip thành CẦN SỬA
         # Một dấu duy nhất cho người làm dữ liệu. Cửa sổ còn đặt nó thành true cho mọi phần của clip khi có báo
         # động lúc đang ghi (ghi vào `live_alarms`) hoặc khi một phần khác của clip có cảnh báo.
         summary["flagged"] = bool(summary["warnings"])
@@ -689,7 +951,15 @@ class Recorder(threading.Thread):
         self.done = (0, 0)  # khung và byte của các phần đã đóng trong clip đang ghi
         self.lead = 0.0  # số giây từ lúc bấm BẮT ĐẦU GHI tới khung đầu tiên được lưu của clip đang ghi
         self.facts = {}
+        # Tốc độ bình thường của camera: lúc đầu là số camera khai báo, sau khoảng 5 giây xem trước là tốc độ đo được
+        # (xem normal_rate). `watch` đo tốc độ lúc chỉ xem; lúc đang ghi thì số đo là của chính clip (writer.watch).
         self.expected_fps = NOMINAL_FPS
+        self.rate_source = "nominal"
+        self.rate_gaps = []  # các khoảng giữa hai khung liên tiếp dùng để đo tốc độ bình thường
+        self.rate_skipped = 0
+        self.rate_final = False
+        self.watch = RateWatch(self.expected_fps)
+        self.interrupted = False  # vòng này luồng camera đã dừng đọc để mở/đóng file: khoảng trống đó không phải của camera
         self.hashers = []
         # Đang mở hoặc đóng file của clip: lúc đó luồng camera không đọc camera và không gửi hình xem trước.
         # Cửa sổ không được coi khoảng lặng đó là camera treo.
@@ -724,22 +994,26 @@ class Recorder(threading.Thread):
         if not self.lock.acquire(timeout=wait):
             return False
         try:
-            stopped = None
-            while True:  # clip được đóng ở đây nên các yêu cầu còn chờ không còn ý nghĩa
-                try:
-                    request = self.requests.get_nowait()
-                except queue.Empty:
-                    break
-                if request[0] == "start":
-                    self.events.put(("rejected", refusal))
-                else:
-                    stopped = request[1]
+            stopped = self._pending_stop(refusal)  # clip được đóng ở đây nên các yêu cầu còn chờ không còn ý nghĩa
             if self.writer is None:
                 return False
             now = self.clock()
             return self._finish(ended_by, error, tail=self._tail(min(now, stopped if stopped is not None else now)))
         finally:
             self.lock.release()
+
+    def _pending_stop(self, refusal):
+        """Lấy hết các yêu cầu còn chờ: trả về thời điểm bấm DỪNG GHI nếu có; yêu cầu bắt đầu ghi thì trả lời `refusal`."""
+        stopped = None
+        while True:
+            try:
+                request = self.requests.get_nowait()
+            except queue.Empty:
+                return stopped
+            if request[0] == "start":
+                self.events.put(("rejected", refusal))
+            else:
+                stopped = request[1]
 
     def _tail(self, until):
         """Số giây từ khung cuối đã lưu tới lúc dừng `until`: phần cuối clip không được ghi.
@@ -778,7 +1052,7 @@ class Recorder(threading.Thread):
         with self.lock:
             if self.writer is None:
                 return False
-            self.busy = True
+            self.busy = self.interrupted = True
             try:
                 return self._close_last(ended_by, error, tail)
             finally:
@@ -855,10 +1129,15 @@ class Recorder(threading.Thread):
                         )
                     )
                     continue
-                self.busy = True
+                self.busy = self.interrupted = True
                 try:
                     self.base_stem = unique_stem(request[1])
-                    info = dict(request[2], clip=self.base_stem.name, part=1, backend=backend, **self.facts)
+                    facts = dict(self.facts)
+                    if not self.rate_final:
+                        # Clip bắt đầu trước khi đo xong tốc độ bình thường: dùng những gì đã đo được tới lúc này.
+                        early = measured_rate(self.rate_gaps)
+                        facts["camera_fps_measured"] = round(early, 2) if early else None
+                    info = dict(request[2], clip=self.base_stem.name, part=1, backend=backend, **facts)
                     self.writer = ClipWriter(self.base_stem, (w, h), info, asked=request[4])
                     self.clip_first = None
                     self.part_jsons = []
@@ -883,6 +1162,7 @@ class Recorder(threading.Thread):
         if self.clip_first is None:
             self.clip_first = old.first
         # Mở phần mới trước rồi mới đóng phần cũ: nếu không mở được thì phần cũ vẫn được đóng kèm lý do lỗi.
+        self.interrupted = True
         try:
             following = ClipWriter(
                 unique_stem(f"{self.base_stem}_p{info['part']:02d}"),
@@ -921,6 +1201,10 @@ class Recorder(threading.Thread):
         except WriteFailed as exc:
             self._finish("write_error", str(exc))
             return
+        except SizeChanged as exc:
+            # Chỉ clip dừng (với lý do riêng); camera vẫn chạy và hình xem trước hiện cỡ mới.
+            self._finish("size_changed", str(exc))
+            return
         if self.writer.asked is not None:  # phần 1: khung đầu tiên của clip tới sau lúc bấm nút bao lâu
             self.lead = self.writer.lead
         if self.writer.frames % 150 == 0:
@@ -935,6 +1219,65 @@ class Recorder(threading.Thread):
             return None
         return (self.done[0] + writer.frames, self.done[1] + writer.bytes, writer.info.get("part") or 1, self.lead)
 
+    def _rates(self):
+        """Số đo tốc độ cho dòng trạng thái. Đang ghi: của chính phần đang ghi, đúng những giá trị sẽ vào .json."""
+        writer = self.writer
+        rates = {
+            "reported_fps": self.facts.get("camera_fps_reported"),
+            "measured_fps": self.facts.get("camera_fps_measured"),
+            "rate_source": self.rate_source,
+        }
+        if writer is not None:
+            rates.update(
+                expected_fps=writer.expected,
+                rate_fps=writer.watch.rate,
+                slow_for=writer.watch.slow_for,
+                slow_seconds=writer.watch.longest,
+                slow_fps=writer.watch.longest_fps,
+                longest_gap_ms=round(writer.longest_gap * 1000, 1),  # làm tròn như trong .json: hai nơi in cùng một số
+            )
+        else:
+            rates.update(
+                expected_fps=self.expected_fps,
+                rate_fps=self.watch.rate,
+                slow_for=self.watch.slow_for,
+                slow_seconds=0.0,
+                slow_fps=None,
+                longest_gap_ms=0.0,
+            )
+        return rates
+
+    def _pace(self, gap):
+        """Một khoảng giữa hai khung liên tiếp của camera: đo tốc độ bình thường (một lần, lúc mới mở) và tốc độ hiện tại."""
+        if self.interrupted:
+            # Luồng này vừa dừng đọc camera để mở/đóng file của clip: khoảng trống đó không nói gì về camera.
+            self.watch = RateWatch(self.expected_fps)
+            return
+        self.watch.add(gap)
+        if self.rate_final:
+            return
+        if self.rate_skipped < RATE_SKIP:
+            self.rate_skipped += 1
+            return
+        self.rate_gaps.append(gap)
+        if len(self.rate_gaps) % RATE_BLOCK:
+            return
+        # Sau mỗi đoạn đã có một ước lượng tạm (camera khai 60 mà đưa 30 không bị báo "chậm" trong mấy giây đầu);
+        # sau RATE_BLOCKS đoạn thì chốt, ghi vào thông tin của các clip và không đo lại nữa.
+        measured = measured_rate(self.rate_gaps)
+        measured = round(measured, 2) if measured else None
+        expected, self.rate_source = normal_rate(self.facts.get("camera_fps_reported"), measured)
+        if len(self.rate_gaps) >= RATE_BLOCK * RATE_BLOCKS:
+            self.rate_final = True
+            self.facts["camera_fps_measured"] = measured
+        if expected != self.expected_fps:
+            self.expected_fps = expected
+            self.watch = RateWatch(expected)
+        with self.lock:
+            # Clip đang ghi đã bắt đầu trước khi có số đo này (ngay sau khi mở camera): cho nó mức bình thường vừa đo.
+            if measured and self.writer is not None and self.writer.rate_source != "measured":
+                self.writer.set_measured_rate(measured)
+
     def run(self):
         cap = None
         failure = None
@@ -942,14 +1285,16 @@ class Recorder(threading.Thread):
         try:
             cap, frame, backend = self._open()
             stamp = self.clock()
-            self.facts = camera_facts(cap)
-            self.expected_fps = expected_rate(self.facts.get("camera_fps_reported"))
+            self.facts = dict(camera_facts(cap), camera_fps_measured=None)
+            self.expected_fps, self.rate_source = normal_rate(self.facts.get("camera_fps_reported"))
+            self.watch = RateWatch(self.expected_fps)
             h, w = frame.shape[:2]
             self.events.put(("opened", backend, w, h))
             recent = collections.deque(maxlen=30)
             previous = None
             run = 0
             while not self.stop_event.is_set():
+                self.interrupted = False
                 with self.lock:
                     opened = self._handle_requests(frame, backend, stamp)
                     # Khung đang cầm được đọc trước khi clip mở, và mở file mất hàng chục mili-giây: nếu ghi nó thì
@@ -957,6 +1302,7 @@ class Recorder(threading.Thread):
                     if self.writer is not None and not opened:
                         self._record(frame, stamp)
                     writing = self._progress()
+                    rates = self._rates()
                 recent.append(stamp)
                 fps = (len(recent) - 1) / (recent[-1] - recent[0]) if len(recent) > 1 and recent[-1] > recent[0] else 0.0
                 h, w = frame.shape[:2]
@@ -967,6 +1313,10 @@ class Recorder(threading.Thread):
                 if not self.preview.full():  # cửa sổ chưa kịp lấy khung trước thì khỏi chuẩn bị khung này
                     region, share = inner_region(small.shape, black_border(small))
                     inner = small[region] if 0 < share < 1 else small
+                    if share > 0:
+                        # Mẫu 1/8 làm tròn viền lên bội số của 8 điểm ảnh (viền 10 điểm ảnh thành 16). Báo động phải
+                        # dùng đúng phép đo mà .json dùng: đo lại trên cả khung (khoảng 3 ms, chỉ khi mẫu thấy viền).
+                        share = inner_region(frame.shape, black_border(frame))[1]
                     scale = 960 / max(w, h)
                     try:
                         self.preview.put_nowait(
@@ -982,23 +1332,32 @@ class Recorder(threading.Thread):
                                     "border_share": share,
                                     "part": writing[2] if writing else 0,
                                     "lead_ms": round(writing[3] * 1000, 1) if writing else 0.0,
-                                    "expected_fps": self.expected_fps,
+                                    **rates,
                                 },
                             )
                         )
                     except queue.Full:
                         pass
                 ok, frame = cap.read()
-                stamp = self.clock()
+                now = self.clock()
                 if not ok or frame is None:
                     raise RuntimeError("Camera không trả ảnh / đã mất kết nối.")
+                self._pace(now - stamp)
+                stamp = now
         except Exception as exc:
             failure = str(exc)
             ended_by = "camera_error"
         finally:
             with self.lock:
+                # Cửa sổ đóng đúng lúc một yêu cầu DỪNG GHI còn chưa được đọc: clip đó đã được người dùng dừng
+                # đàng hoàng, không phải bị cắt vì đóng cửa sổ.
+                stopped = None if failure else self._pending_stop("Chương trình đang đóng nên clip chưa được ghi.")
                 if self.writer is not None:
-                    self._finish(ended_by, failure, tail=self._tail(self.clock()))
+                    now = self.clock()
+                    if stopped is not None:
+                        self._finish("stop", tail=self._tail(min(now, stopped)))
+                    else:
+                        self._finish(ended_by, failure, tail=self._tail(now))
             if cap is not None:
                 try:
                     cap.release()
@@ -1032,6 +1391,11 @@ class RecorderWindow(QWidget):
         self.clip_flagged = False  # clip đang ghi/vừa ghi có điều cần sửa: không được báo "đạt"
         self.clip_reasons = []  # từng lý do CẦN SỬA của clip đó (mỗi lý do có một dòng trong nhật ký)
         self.clip_live = []  # ... trong đó những lý do chỉ cửa sổ thấy lúc đang ghi; được ghi thêm vào .json
+        self.reason_kinds = {}  # lý do -> (loại, thấy lúc đang ghi?): để không kể hai lần cùng một sự cố
+        self.remarks_said = set()  # các dòng LƯU Ý của clip đang ghi/vừa ghi đã nói rồi (clip nhiều phần)
+        self.count_saved = None  # số hạt nhặt lại đã lưu cho clip vừa ghi (để sửa lại được nếu gõ nhầm)
+        self.count_fixing = False  # đang sửa một số đã lưu
+        self.rate_said = False  # đã ghi dòng về tốc độ bình thường của camera đang mở
         self.keep_confirmed = False  # người dùng đã trả lời "vẫn dùng" cho clip có dòng CẦN SỬA
         self.cut_by = None  # clip vừa rồi bị cắt vì lý do gì (ended_by), None nếu dừng bình thường
         # Lời nhắc đứng đầu dòng trạng thái, nền đỏ, cho tới khi clip sau bắt đầu: hình xem trước vẽ lại dòng
@@ -1039,7 +1403,6 @@ class RecorderWindow(QWidget):
         self.banner = ""
         self.clip_frames = 0
         self.alarms_logged = set()
-        self.slow_since = None
         self.busy_since = None
         self.clip_started = 0.0
         self.last_frame = 0.0
@@ -1052,6 +1415,12 @@ class RecorderWindow(QWidget):
         self.camera_size = None
         self.landscape_warned = False
         self.announced = set()
+        # Đọc trước các file .json của thư mục buổi (một lần, ngay sau khi tên buổi được gõ xong) để lúc bấm
+        # BẮT ĐẦU GHI không phải đọc gì nữa.
+        self.warm = QTimer(self)
+        self.warm.setSingleShot(True)
+        self.warm.setInterval(600)
+        self.warm.timeout.connect(self._warm_folder)
         layout = QVBoxLayout(self)
         self.status = QLabel("Chưa mở camera.")
         self.status.setWordWrap(True)
@@ -1123,6 +1492,8 @@ class RecorderWindow(QWidget):
         self.skip_count.clicked.connect(self.skip_count_out)
         self.discard_btn = QPushButton("CLIP HỎNG – BỎ")
         self.discard_btn.clicked.connect(self.discard_clip)
+        self.fix_count = QPushButton("SỬA SỐ ĐÃ LƯU")
+        self.fix_count.clicked.connect(self.fix_saved_count)
         after.addWidget(QLabel("Số hạt nhặt lại ở cuối băng tải:"))
         after.addWidget(self.count_out)
         after.addWidget(self.save_count, 1)
@@ -1137,6 +1508,7 @@ class RecorderWindow(QWidget):
         other = QHBoxLayout()
         other.addWidget(self.skip_count)
         other.addWidget(self.discard_btn)
+        other.addWidget(self.fix_count)
         left.addLayout(other)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
@@ -1146,7 +1518,14 @@ class RecorderWindow(QWidget):
         self.view.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.view.setMinimumSize(360, 480)
         self.view.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        body.addWidget(self.view, 2)
+        right = QVBoxLayout()
+        body.addLayout(right, 2)
+        right.addWidget(self.view, 1)
+        # Hướng băng tải không kiểm tra tự động được (điện thoại gắn ngược vẫn cho hình DỌC): luôn nhắc ngay dưới hình.
+        self.direction = QLabel(DIRECTION_TEXT)
+        self.direction.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.direction.setStyleSheet("font-weight:bold;padding:2px;")
+        right.addWidget(self.direction)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.poll)
         self.timer.start(30)
@@ -1178,6 +1557,15 @@ class RecorderWindow(QWidget):
             self.folder.setText(str(Path(self.root.text().strip()) / safe_name(self.session.text())))
         except ValueError:
             self.folder.setText("(chưa có tên buổi hợp lệ)")
+        self.warm.start()
+
+    def _warm_folder(self):
+        if self.recording or self.waiting or not self.root.text().strip():
+            return
+        try:
+            folder_summaries(Path(self.root.text().strip()) / safe_name(self.session.text()))
+        except ValueError:
+            pass
 
     def _browse(self):
         path = QFileDialog.getExistingDirectory(self, "Chọn thư mục lưu video", self.root.text())
@@ -1194,6 +1582,9 @@ class RecorderWindow(QWidget):
         for widget in (self.save_count, self.skip_count, self.count_out, self.count_note):
             widget.setEnabled(pending)
         self.discard_btn.setEnabled(bool(self.clip_jsons) and not busy and not self.clip_discarded)
+        self.fix_count.setEnabled(
+            bool(self.clip_jsons) and self.count_saved is not None and not self.count_pending and not busy and not self.clip_discarded
+        )
         for field in (self.root, self.browse, self.session, self.group, self.count_in, self.note, self.belt_speed):
             field.setEnabled(not busy)
         self.camera.setEnabled(self.recorder is None)
@@ -1212,20 +1603,32 @@ class RecorderWindow(QWidget):
         self.status.setStyleSheet(STATUS_ALARM if alarm or self.banner else STATUS_PLAIN)
         self.status.setText(text)
 
-    def _flag(self, reason, live=False, line=None):
+    def _flag(self, reason, live=False, line=None, kind=None):
         """Clip đang ghi/vừa ghi có điều cần sửa: không bao giờ được báo "đạt".
 
         Mỗi lý do có đúng một dòng trong nhật ký (`line`, mặc định "CẦN SỬA: lý do") và được nhớ lại để hiện
         trong hộp cảnh báo sau clip. `live`: lý do chỉ cửa sổ thấy lúc đang ghi (không nằm trong `warnings` của
-        .json); những lý do đó được ghi thêm vào .json khi clip đóng.
+        .json); những lý do đó được ghi thêm vào .json khi clip đóng. `kind`: loại sự cố (xem warning_notes).
         """
         self.clip_flagged = True
         if reason in self.clip_reasons:
             return
         self.clip_reasons.append(reason)
+        self.reason_kinds[reason] = (kind, live)
         if live:
             self.clip_live.append(reason)
         self.say(line or f"CẦN SỬA: {reason}")
+
+    def _reasons(self):
+        """Các lý do CẦN SỬA để hiện cho người dùng: sự cố cửa sổ thấy lúc đang ghi mà file .json cũng có cảnh báo
+        cùng loại thì chỉ kể một lần, bằng câu của file (có số đo)."""
+        filed = {kind for kind, live in self.reason_kinds.values() if kind and not live}
+        kept = []
+        for reason in self.clip_reasons:
+            kind, live = self.reason_kinds.get(reason, (None, False))
+            if not (live and kind in filed):
+                kept.append(reason)
+        return kept
 
     # Ba hàm dưới đây là những chỗ duy nhất hiện hộp thoại chặn chương trình; test thay chúng để không bị đứng.
     def warn(self, title, text):
@@ -1235,14 +1638,22 @@ class RecorderWindow(QWidget):
         box.setEscapeButton(button)
         box.exec()
 
-    def ask_text(self, title, label, accept="Lưu", cancel="Trở lại"):
-        """Hỏi một dòng chữ; trả về None nếu người dùng bấm nút trở lại."""
+    def ask_text(self, title, label, accept="Lưu", cancel="Trở lại", safe=False):
+        """Hỏi một dòng chữ; trả về None nếu người dùng bấm nút trở lại. `safe`: Enter rơi vào nút trở lại."""
         dialog = QInputDialog(self)
         dialog.setInputMode(QInputDialog.InputMode.TextInput)
         dialog.setWindowTitle(title)
         dialog.setLabelText(label)
         dialog.setOkButtonText(accept)
         dialog.setCancelButtonText(cancel)
+        box = dialog.findChild(QDialogButtonBox)
+        if safe and box is not None:
+            back = box.button(QDialogButtonBox.StandardButton.Cancel)
+            forward = box.button(QDialogButtonBox.StandardButton.Ok)
+            if back is not None and forward is not None:
+                forward.setDefault(False)
+                back.setAutoDefault(True)
+                back.setDefault(True)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return None
         return dialog.textValue().strip()
@@ -1319,9 +1730,9 @@ class RecorderWindow(QWidget):
         self.opened = False
         self.open_started = self.last_frame = time.monotonic()
         self.stalled = False
-        self.slow_since = None
         self.busy_since = None
         self.cut_by = None
+        self.rate_said = False
         self.alarms_logged.clear()
         self._idle_status("Đang mở camera…")
         self.say(f"Đang mở camera {source}…")
@@ -1395,8 +1806,6 @@ class RecorderWindow(QWidget):
                 f"'{folder.name}' là {known[0]}×{known[1]} (theo {known[2]}). Trong một buổi mọi clip phải cùng cỡ hình: "
                 + advice
             )
-        if folder.exists():
-            self._announce([folder])
         empty = usable_empty_clip(folder, self.camera_size) if folder.exists() else None
         if group != EMPTY_GROUP and not empty:
             self.say("LƯU Ý: buổi này chưa có clip 'Băng tải trống' dùng được. Nên ghi nó trước các clip có hạt.")
@@ -1411,6 +1820,7 @@ class RecorderWindow(QWidget):
             "belt_speed": self.belt_speed.text().strip(),
             "camera": self.camera_text,
             "empty_belt_clip": empty,
+            "belt_direction": BELT_DIRECTION,  # hướng hạt chạy trong video này; KHÔNG lấy từ cấu hình của app
             "app_settings": self._app_settings(),
             "started_at": datetime.now().isoformat(timespec="seconds"),
             "opencv": cv2.__version__,
@@ -1419,6 +1829,9 @@ class RecorderWindow(QWidget):
         self.waiting = True
         self._buttons()
         self.recorder.start_clip(stem, self.next_info, known[:2] if known else None, asked=asked)
+        # Lời nhắc về clip cũ của buổi không được làm clip này bắt đầu trễ: chỉ nói sau khi yêu cầu đã gửi đi.
+        if folder.exists():
+            self._announce([folder])
 
     def stop_clip(self):
         if self.recorder is None or not self.recording or self.waiting:
@@ -1451,6 +1864,7 @@ class RecorderWindow(QWidget):
 
     def _count_done(self):
         self.count_pending = False
+        self.count_fixing = False
         self.count_out.clear()
         self.count_note.clear()
         self.save_count.setText("LƯU SỐ HẠT NHẶT LẠI")
@@ -1476,7 +1890,7 @@ class RecorderWindow(QWidget):
         clip = Path(self.clip_jsons[0]).stem if self.clip_jsons else ""
         if self.clip_flagged and not self.keep_confirmed:
             # Gõ số rồi Enter theo thói quen không được biến một clip "phải ghi lại" thành clip dùng được.
-            reasons = "\n".join(f"• {reason}" for reason in self.clip_reasons)
+            reasons = "\n".join(f"• {reason}" for reason in self._reasons())
             if not self.choose(
                 "Clip cần sửa",
                 f"Clip {clip} có dòng CẦN SỬA:\n{reasons}\n\nVẫn dùng clip này và lưu số hạt nhặt lại?",
@@ -1490,11 +1904,13 @@ class RecorderWindow(QWidget):
         reason = self.count_note.text().strip()
         if value != count_in and not reason:
             # Lý do lệch số phải nằm trong chính clip này, không phải trong ghi chú của clip sau.
+            # Lệch nhiều (gõ 2 thay vì 20) thì gần như chắc là gõ nhầm: Enter rơi vào 'Sửa lại số', không vào 'Lưu'.
             reason = self.ask_text(
                 "Số hạt lệch",
                 f"Thả {count_in} hạt nhưng nhặt lại {value}.\nLý do (có thể để trống); bấm 'Sửa lại số' nếu gõ nhầm:",
                 accept="Lưu",
                 cancel="Sửa lại số",
+                safe=abs(value - count_in) > max(3, count_in // 5),
             )
             if reason is None:
                 self.count_out.setFocus()
@@ -1503,15 +1919,18 @@ class RecorderWindow(QWidget):
         fields = {"count_out": value, "count_out_note": reason, **self._flag_fields()}
         if self.clip_flagged:
             fields["kept_flagged"] = True  # người dùng đã đọc các dòng CẦN SỬA và vẫn dùng clip
+        if self.count_fixing:
+            fields["count_out_corrected"] = True  # số này thay cho một số đã lưu trước đó
         written, failed = self._update_parts(**fields)
         if failed:
             self.say(f"LỖI: không lưu được số hạt vào {failed}. Bấm LƯU lần nữa, hoặc bấm KHÔNG ĐẾM ĐƯỢC để đi tiếp.")
             return
         if written:
             self.say(
-                f"Đã lưu số hạt nhặt lại = {value} vào clip {clip} ({written} file)"
+                f"{'Đã sửa' if self.count_fixing else 'Đã lưu'} số hạt nhặt lại = {value} vào clip {clip} ({written} file)"
                 + (", clip vẫn mang dấu CẦN SỬA." if self.clip_flagged else ".")
             )
+            self.count_saved = value
             if value != count_in:
                 self.say(f"LƯU Ý: thả {count_in} hạt nhưng nhặt lại {value}." + (f" Lý do đã ghi: {reason}" if reason else ""))
         else:
@@ -1529,7 +1948,23 @@ class RecorderWindow(QWidget):
         if failed:
             self.say(f"LỖI: không ghi được vào {failed}; vẫn cho ghi clip tiếp theo.")
         self.say("Đã ghi nhận: không đếm được số hạt nhặt lại của clip vừa rồi.")
+        self.count_saved = None
         self._count_done()  # nút này luôn mở đường cho clip tiếp theo, kể cả khi file đã mất
+
+    def fix_saved_count(self):
+        """Gõ nhầm số hạt nhặt lại rồi đã lưu: mở lại ô số với số đã lưu để sửa. Chưa bấm LƯU thì .json chưa đổi."""
+        if self.count_saved is None or self.count_pending or self.recording or self.waiting or self.clip_discarded:
+            return
+        if not self.clip_jsons:
+            return
+        clip = Path(self.clip_jsons[0]).stem
+        self.count_pending = self.count_fixing = True
+        self.save_count.setText(f"LƯU SỐ HẠT NHẶT LẠI cho {clip}")
+        self._buttons()
+        self.count_out.setText(str(self.count_saved))
+        self.count_out.setFocus()
+        self.count_out.selectAll()
+        self.say(f"Sửa số hạt nhặt lại của clip {clip} (đang lưu là {self.count_saved}): gõ số đúng rồi bấm LƯU.")
 
     def discard_clip(self):
         """Đánh dấu clip vừa ghi là không dùng được. Không xóa, không đổi tên file nào."""
@@ -1567,38 +2002,52 @@ class RecorderWindow(QWidget):
 
     def _alarms(self, fps, brightness, live, recording):
         """Sự cố camera vẫn đưa hình: báo ngay khi đang xảy ra, không đợi tới lúc dừng clip."""
-        now = time.monotonic()
         found = []
         lead = live.get("lead_ms", 0)
         if recording and lead > LEADING_GAP_MS:
             found.append(
                 (
-                    "đầu",
+                    "lost_head",
                     "MẤT PHẦN ĐẦU CLIP",
                     f"clip chỉ bắt đầu có hình {lead / 1000:.1f} giây sau khi bấm BẮT ĐẦU GHI; hạt thả trong lúc đó không được ghi",
                 )
             )
         if live.get("identical", 0) >= FROZEN_FRAMES:
-            found.append(("đứng", "HÌNH ĐỨNG YÊN", "hình từ camera đang đứng yên (Camo treo hoặc điện thoại khóa màn hình)"))
+            found.append(("frozen", "HÌNH ĐỨNG YÊN", "hình từ camera đang đứng yên (Camo treo hoặc điện thoại khóa màn hình)"))
+        # Camera chậm / mất khung: đúng tiêu chí và đúng số đo sẽ được ghi vào .json (camera_slow, LONG_GAP_MS). Lúc
+        # đang ghi, số đo là của chính clip và giữ quãng chậm dài nhất, nên một quãng chậm đã qua vẫn còn trên màn hình.
         normal = live.get("expected_fps") or NOMINAL_FPS
-        if 0 < fps < SLOW_SHARE * normal:  # camera 30 khung/giây: dưới 28,5
-            self.slow_since = self.slow_since or now
-            if now - self.slow_since > SLOW_SECONDS:
-                found.append(
-                    (
-                        "chậm",
-                        f"CHỈ {fps:.0f} KHUNG/GIÂY",
-                        f"camera chỉ đưa {fps:.0f} khung/giây (bình thường khoảng {normal:.0f}): đang mất khung; "
-                        "đóng bớt chương trình khác, kiểm tra Camo và cáp USB",
-                    )
+        slow_now = camera_slow(live.get("slow_for"))
+        if slow_now or (recording and camera_slow(live.get("slow_seconds"))):
+            if slow_now:
+                rate = live.get("rate_fps") or fps
+                shown = min(fps, rate) if fps > 0 else rate
+                label = f"CHỈ {shown:.0f} KHUNG/GIÂY"
+            else:
+                shown = live.get("slow_fps") or fps
+                label = f"ĐÃ CÓ LÚC CHỈ {shown:.0f} KHUNG/GIÂY"
+            found.append(
+                (
+                    "slow",
+                    label,
+                    f"camera chỉ đưa {shown:.0f} khung/giây (bình thường khoảng {rate_text(normal)}): đang mất khung; "
+                    "đóng bớt chương trình khác, kiểm tra Camo và cáp USB",
                 )
-        else:
-            self.slow_since = None
+            )
+        gap = live.get("longest_gap_ms") or 0
+        if recording and gap > LONG_GAP_MS:
+            found.append(
+                (
+                    "frames",
+                    f"CAMERA ĐÃ NGỪNG {gap:.0f} ms",
+                    f"camera ngừng đưa hình {gap:.0f} ms giữa hai khung: đã mất khung; kiểm tra Camo và cáp USB",
+                )
+            )
         if brightness < BLACK_PICTURE:
-            found.append(("đen", "ẢNH ĐEN", "ảnh đen: điện thoại khóa màn hình, ống kính bị che hoặc Camo chưa kết nối"))
+            found.append(("black", "ẢNH ĐEN", "ảnh đen: điện thoại khóa màn hình, ống kính bị che hoặc Camo chưa kết nối"))
         if live.get("border_share", 0) > BORDER_SHARE:
             found.append(
-                ("viền", "HÌNH CÓ VIỀN ĐEN", "hình có viền đen; sửa trong Camo cho hình kín khung, KHÔNG phải thêm đèn")
+                ("border", "HÌNH CÓ VIỀN ĐEN", "hình có viền đen; sửa trong Camo cho hình kín khung, KHÔNG phải thêm đèn")
             )
         for key, _, detail in found:
             if key in self.alarms_logged:
@@ -1606,11 +2055,41 @@ class RecorderWindow(QWidget):
             self.alarms_logged.add(key)  # mỗi loại chỉ ghi một dòng cho mỗi clip
             if recording:
                 # Bảng này được xóa khi clip bắt đầu, nên sự cố nào thấy trong lúc ghi cũng đi qua đây đúng một lần.
-                self._flag(detail, live=True, line=f"CẦN SỬA (đang xảy ra): {detail}. Clip đang ghi sẽ phải ghi lại.")
+                self._flag(
+                    detail, live=True, kind=key, line=f"CẦN SỬA (đang xảy ra): {detail}. Clip đang ghi sẽ phải ghi lại."
+                )
                 self.beep()
             else:
                 self.say(f"CẦN SỬA (đang xảy ra): {detail}.")
         return [label for _, label, _ in found]
+
+    def _say_rate(self, live):
+        """Một dòng, một lần cho mỗi lần mở camera, khi tốc độ đo được lúc xem trước khác số camera khai báo."""
+        measured = live.get("measured_fps")
+        if self.rate_said or not measured:
+            return
+        self.rate_said = True
+        reported, normal = live.get("reported_fps"), live.get("expected_fps") or NOMINAL_FPS
+        claimed = reported if reported and 20 <= reported <= 120 else None
+        reference = claimed or NOMINAL_FPS
+        if live.get("rate_source") != "measured":
+            # Lệch quá 5 % so với cả số khai báo lẫn 30: không coi là mức bình thường; báo động "CHỈ … KHUNG/GIÂY"
+            # (nếu chậm) vẫn so với mức khai báo.
+            self.say(
+                f"LƯU Ý: camera đang đưa {rate_text(measured)} khung/giây, lệch hơn 5 % so với mức "
+                f"{'khai báo' if claimed else 'thường gặp'} {rate_text(reference)}; công cụ vẫn lấy "
+                f"{rate_text(normal)} làm mức bình thường."
+            )
+        elif claimed and not SLOW_SHARE * claimed <= measured <= claimed / SLOW_SHARE:
+            self.say(
+                f"LƯU Ý: camera khai báo {rate_text(claimed)} khung/giây nhưng thực tế đưa {rate_text(measured)}; "
+                f"công cụ lấy {rate_text(normal)} làm mức bình thường để phát hiện mất khung."
+            )
+        elif abs(measured - reference) > 0.005 * reference:
+            self.say(
+                f"Camera đưa đều {rate_text(measured)} khung/giây ({'khai báo' if claimed else 'thường gặp'} "
+                f"{rate_text(reference)}): công cụ lấy {rate_text(normal)} làm mức bình thường, không coi đó là mất khung."
+            )
 
     def _show_frame(self, message):
         frame, w, h, fps, brightness, writing, live = message
@@ -1634,6 +2113,7 @@ class RecorderWindow(QWidget):
             # Khung cũ còn nằm trong hàng đợi từ trước khi clip bắt đầu/kết thúc: vẽ hình, nhưng không để nó
             # ghi đè dòng trạng thái (ví dụ hiện lại 'ĐANG GHI' cho một clip đã đóng).
             return
+        self._say_rate(live)
         alarms = self._alarms(fps, brightness, live, recording)
         base = f"{w}×{h} {'DỌC' if h > w else 'NGANG (cần sửa trong Camo)'} | {fps:.1f} khung/giây | độ sáng {brightness:.0f}/255"
         if recording:
@@ -1681,8 +2161,13 @@ class RecorderWindow(QWidget):
             f"Đã lưu {summary['file']}: {summary['frames']} khung, {summary['seconds']} giây, "
             f"{summary['fps_measured']} khung/giây, {summary['width']}×{summary['height']}."
         )
-        for note in summary["warnings"]:
-            self._flag(note)
+        kinds = summary.get("warning_kinds") or []
+        for index, note in enumerate(summary["warnings"]):
+            self._flag(note, kind=kinds[index] if len(kinds) == len(summary["warnings"]) else None)
+        for remark in summary.get("remarks") or []:
+            if remark not in self.remarks_said:
+                self.remarks_said.add(remark)
+                self.say(f"LƯU Ý: {remark}")
         if not final:
             self.say(f"Clip dài: đã chuyển sang phần {(summary.get('part') or 1) + 1}, VẪN ĐANG GHI.")
             return
@@ -1713,11 +2198,17 @@ class RecorderWindow(QWidget):
             if failed:
                 self.say(f"LỖI: không ghi thêm được dấu CẦN SỬA/ghi chú vào {failed}.")
         again = "ghi lại nhóm này" if fruit else "ghi lại clip băng tải trống này"
+        reasons = self._reasons()
         if self.clip_flagged:
             self.banner = f"CLIP VỪA RỒI BỊ CẮT – {again}" if cut else "CLIP VỪA GHI CẦN SỬA – xem nhật ký"
             self.say(
-                f"Clip có phần CẦN SỬA ({len(self.clip_reasons)} lý do, ở các dòng CẦN SỬA và LỖI phía trên). "
-                f"Nếu clip không dùng được, bấm CLIP HỎNG – BỎ rồi {again}."
+                f"Clip có phần CẦN SỬA ({len(reasons)} lý do, ở các dòng CẦN SỬA và LỖI phía trên). "
+                + (
+                    # Clip bị cắt thì không còn gì để cân nhắc: nó không dùng được, đánh dấu hỏng là tùy chọn.
+                    f"Clip này không dùng được: bấm CLIP HỎNG – BỎ (không bắt buộc) rồi {again}."
+                    if cut
+                    else f"Nếu clip không dùng được, bấm CLIP HỎNG – BỎ rồi {again}."
+                )
                 + (" Nếu vẫn dùng: nhập số hạt nhặt lại rồi bấm LƯU." if self.count_pending else "")
             )
         elif fruit:
@@ -1726,7 +2217,7 @@ class RecorderWindow(QWidget):
             self.say("Clip băng tải trống đạt các kiểm tra cơ bản.")
         if cut and summary["ended_by"] != "window_closed":
             # Clip tự dừng trong khi người dùng đang thả hạt: một dòng nhật ký là không đủ, phải bấm mới tắt và có tiếng.
-            others = [reason for reason in self.clip_reasons if not reason.startswith("Clip bị cắt giữa chừng")]
+            others = [reason for reason in reasons if not reason.startswith("Clip bị cắt giữa chừng")]
             self.notices.append(
                 (
                     "Clip bị cắt",
@@ -1745,7 +2236,7 @@ class RecorderWindow(QWidget):
                 (
                     "Clip cần sửa",
                     f"Clip {clip} có điều CẦN SỬA:\n"
-                    + "\n".join(f"• {reason}" for reason in self.clip_reasons)
+                    + "\n".join(f"• {reason}" for reason in reasons)
                     + f"\n\nNếu clip không dùng được: bấm CLIP HỎNG – BỎ rồi {again}."
                     + (" Nếu vẫn dùng: nhập số hạt nhặt lại rồi bấm LƯU." if self.count_pending else ""),
                 )
@@ -1791,6 +2282,12 @@ class RecorderWindow(QWidget):
                     self.notices.append(
                         ("Hình đang NGANG", text + "\n\nVẫn ghi được, nhưng mọi clip ghi kiểu này đều bị đánh dấu CẦN SỬA.")
                     )
+            direction = self._app_settings().get("direction")
+            if direction != "down":
+                self.say(
+                    f"LƯU Ý: app đang đặt hướng băng tải là \"{direction}\"; video ghi ở đây luôn theo hướng TRÊN xuống "
+                    "DƯỚI. Nhớ đổi lại trong app trước khi chạy AI trên các clip này."
+                )
         elif kind == "started":
             self.recording = True
             self.waiting = False
@@ -1800,6 +2297,10 @@ class RecorderWindow(QWidget):
             self.clip_flagged = False
             self.clip_reasons = []
             self.clip_live = []
+            self.reason_kinds = {}
+            self.remarks_said = set()
+            self.count_saved = None
+            self.count_fixing = False
             self.keep_confirmed = False
             self.cut_by = None
             self.banner = ""  # clip mới bắt đầu: lời nhắc về clip trước đã hết việc
@@ -1955,8 +2456,18 @@ class RecorderWindow(QWidget):
             self.warn(*self.notices.pop(0))
 
     def closeEvent(self, event):
+        answered = True
+        if self.recording and self.waiting and not self.stalled:
+            # DỪNG GHI vừa được bấm và luồng camera đang đóng clip: đó là một clip dừng đàng hoàng. Chờ nó được lưu
+            # rồi mới xét tiếp, để không hỏi "Đang ghi…", không cắt clip, và vẫn hỏi về số hạt chưa lưu.
+            deadline = time.monotonic() + CLOSE_WAIT
+            while self.recording and time.monotonic() < deadline:
+                self._drain_events()
+                if self.recording:
+                    time.sleep(0.02)
+            answered = not self.recording  # hết giờ mà chưa trả lời: camera đang treo, phía dưới không chờ nó lần nữa
         if self.recording:
-            if not self.confirm_close():
+            if not self.waiting and not self.confirm_close():
                 event.ignore()
                 return
         elif self.count_pending and not self.confirm_close_unsaved():
@@ -1968,7 +2479,7 @@ class RecorderWindow(QWidget):
             thread.close()
         # Luồng camera tự đóng clip ngay khi cap.read() trả về. Camera treo thì không chờ được nó:
         # sau vài giây cửa sổ tự đóng clip. Cửa sổ không bao giờ chờ chính driver camera.
-        deadline = time.monotonic() + (0.5 if self.stalled else CLOSE_WAIT)
+        deadline = time.monotonic() + (0.5 if self.stalled or not answered else CLOSE_WAIT)
         for thread in threads:
             while thread.writer is not None and thread.is_alive() and time.monotonic() < deadline:
                 time.sleep(0.02)
@@ -1985,6 +2496,7 @@ class RecorderWindow(QWidget):
                 thread.join(timeout=RELEASE_WAIT)  # chỉ còn việc trả camera cho hệ thống; driver treo thì bỏ qua
         self._drain_events()  # ghi nốt những gì thuộc về clip vừa đóng (ghi chú, tổng số phần)
         self.timer.stop()
+        self.warm.stop()
         event.accept()
 
 

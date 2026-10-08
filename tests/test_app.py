@@ -171,6 +171,221 @@ class RotationTests(unittest.TestCase):
                 again.store.close()
 
 
+class TrackerSettingTests(unittest.TestCase):
+    def test_tracker_choice_is_shown_saved_and_reloaded_with_its_tuning_keys(self):
+        import os
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        import gui
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as folder:
+            data = Path(folder)
+            with patch.object(config, "DATA_DIR", data), patch.object(config, "SETTINGS_PATH", data / "settings.json"):
+                window = gui.MainWindow(db_path=data / "t.sqlite3")
+                self.assertEqual(window.tracker.currentData(), "v2")  # chưa có file cấu hình: mặc định là v2
+                window.tracker.setCurrentIndex(window.tracker.findData("v1"))
+                self.assertTrue(window.apply_config())
+                saved = json.loads((data / "settings.json").read_text(encoding="utf-8"))
+                self.assertEqual(saved["tracker"], "v1")
+                # Tham số của tracker v2 nằm trong file cấu hình, sửa tay được khi cần.
+                self.assertEqual({k: v for k, v in saved.items() if k.startswith("track_")},
+                                 {k: v for k, v in config.DEFAULTS.items() if k.startswith("track_")})
+                self.assertEqual(window.settings["tracker"], "v1")
+                window.store.close()
+                again = gui.MainWindow(db_path=data / "t.sqlite3")
+                self.assertEqual(again.tracker.currentData(), "v1")
+                again.store.close()
+            # File cấu hình cũ (chưa có khóa tracker) hoặc có giá trị lạ: app dùng v2.
+            for stored in ({"trigger_fraction": 0.7}, {"tracker": "v9"}):
+                (data / "settings.json").write_text(json.dumps(stored), encoding="utf-8")
+                with patch.object(config, "DATA_DIR", data), patch.object(config, "SETTINGS_PATH", data / "settings.json"):
+                    window = gui.MainWindow(db_path=data / "t.sqlite3")
+                    self.assertEqual(window.tracker.currentData(), "v2")
+                    self.assertTrue(window.apply_config())
+                    self.assertEqual(json.loads((data / "settings.json").read_text(encoding="utf-8"))["tracker"], "v2")
+                    window.store.close()
+
+    def test_frame_time_goes_from_the_camera_thread_to_the_pipeline(self):
+        from video_thread import file_time
+
+        worker = VideoAIThread(dict(config.DEFAULTS))
+        seen = []
+
+        class Pipeline:
+            rejected_settings = []
+
+            def process(self, frame, health=None, draw=True, when=None, index=None):
+                seen.append((when, index))
+                return frame, []
+
+        worker.pipeline = Pipeline()
+        frame = np.zeros((4, 4, 3), np.uint8)
+        worker.process_frame(frame, 12.5, 7)  # giờ khung tới nơi và số thứ tự khung của camera
+        worker.process_frame(frame)  # không có giờ: đường xử lý tự coi mỗi khung cách nhau 1/30 giây
+        self.assertEqual(seen, [(12.5, 7), (None, None)])
+        # File video: dùng dấu thời gian của file khi nó tăng, không thì khung trước + 1/30 giây.
+        self.assertEqual(file_time(0.0, None), 0.0)
+        self.assertEqual(file_time(0.5, 0.4), 0.5)
+        self.assertAlmostEqual(file_time(0.0, 0.4), 0.4 + 1 / 30)
+        self.assertAlmostEqual(file_time(0.4, 0.4), 0.4 + 1 / 30)
+
+    def test_live_loop_hands_the_capture_time_of_each_frame_to_the_tracker(self):
+        from PyQt6.QtCore import QCoreApplication
+
+        app = QCoreApplication.instance() or QCoreApplication([])
+        import video_thread
+
+        times = []
+
+        class Camera:
+            backend = "giả"
+
+            def __init__(self, source, cancel):
+                self.cancel, self.count = cancel, 0
+
+            def start(self):
+                pass
+
+            def take(self, after, timeout):
+                self.count += 1
+                if self.count > 3:
+                    self.cancel.set()
+                    return None
+                return self.count, np.zeros((100, 400, 3), np.uint8), 100.0 + 0.05 * self.count
+
+            def check(self):
+                pass
+
+            def close(self):
+                pass
+
+        class FakeAI:
+            device = "giả"
+
+            def __init__(self, *args):
+                pass
+
+            def detect(self, frame):
+                return []
+
+            def classify(self, crops):
+                return []
+
+        worker = VideoAIThread(dict(config.DEFAULTS, camera="0"))
+        original = worker.process_frame
+        worker.process_frame = lambda frame, when=None, index=None: (
+            times.append((when, index)), original(frame, when, index))[1]
+        with patch.object(video_thread, "LatestCamera", Camera), patch.object(video_thread, "CoffeeAI", FakeAI):
+            worker.run()
+        # Giờ khung tới nơi và số thứ tự khung của camera đi cùng từng khung hình.
+        self.assertEqual(times, [(100.0 + 0.05 * k, k) for k in (1, 2, 3)])
+        # Tracker chạy theo số khung đã qua (mỗi khung một chu kỳ), không theo từng dấu giờ tới nơi.
+        self.assertAlmostEqual(worker.pipeline.tracker.clock, 100.05 + 2 / 30, delta=0.01)
+
+    def test_camera_thread_stamps_frames_with_a_fine_clock_and_counts_them(self):
+        import time as real_time
+        import video_thread
+
+        class Capture:
+            def __init__(self, *args):
+                self.count = 0
+
+            def isOpened(self):
+                return True
+
+            def read(self):
+                self.count += 1
+                real_time.sleep(0.002)
+                return True, np.zeros((4, 4, 3), np.uint8)
+
+            def release(self):
+                pass
+
+        cancel = threading.Event()
+        camera = video_thread.LatestCamera(0, cancel, factory=Capture)
+        # Đồng hồ thô như time.monotonic trên Windows với Python 3.11: đứng yên suốt bài thử.
+        with patch.object(video_thread.time, "monotonic", lambda: 50.0):
+            camera.start()
+            stamps, sequence = [], 0
+            for _ in range(6):
+                sequence, _, stamp = camera.take(sequence, timeout=5)
+                stamps.append((sequence, stamp))
+            camera.close()
+        self.assertEqual(len({stamp for _, stamp in stamps}), 6)  # sáu khung, sáu giờ khác nhau
+        self.assertEqual([stamp for _, stamp in stamps], sorted(stamp for _, stamp in stamps))
+        self.assertEqual([seq for seq, _ in stamps], sorted(seq for seq, _ in stamps))
+        self.assertEqual(camera.received, 50.0)  # việc kiểm camera mất hình vẫn dùng đồng hồ cũ
+
+    def test_file_playback_hands_frame_time_and_frame_number_to_the_pipeline(self):
+        from PyQt6.QtCore import QCoreApplication
+
+        app = QCoreApplication.instance() or QCoreApplication([])
+        import video_thread
+
+        calls = []
+
+        class Capture:
+            def __init__(self, path):
+                self.count = 0
+
+            def isOpened(self):
+                return True
+
+            def read(self):
+                self.count += 1
+                return (self.count <= 3), np.zeros((40, 40, 3), np.uint8)
+
+            def get(self, prop):
+                return {1: 0.0, 2: 40.0, 3: 40.0}[self.count]  # dấu thời gian của file: 0, 40, 40 ms
+
+            def release(self):
+                pass
+
+        class FakeAI:
+            device = "giả"
+
+            def __init__(self, *args):
+                pass
+
+            def detect(self, frame):
+                return []
+
+            def classify(self, crops):
+                return []
+
+        with tempfile.TemporaryDirectory() as folder:
+            clip = Path(folder) / "clip.avi"
+            clip.write_bytes(b"x")
+            worker = VideoAIThread(dict(config.DEFAULTS, camera=str(clip)))
+            original = worker.process_frame
+            worker.process_frame = lambda frame, when=None, index=None: (
+                calls.append((round(when, 4), index)), original(frame, when, index))[1]
+            with patch.object(video_thread.cv2, "VideoCapture", Capture), patch.object(video_thread, "CoffeeAI", FakeAI):
+                worker.run()
+        self.assertEqual(calls, [(0.0, 0), (0.04, 1), (round(0.04 + 1 / 30, 4), 2)])
+
+    def test_bad_tracker_tuning_in_the_settings_is_logged_not_fatal(self):
+        worker = VideoAIThread(dict(config.DEFAULTS, track_slack="abc", track_max_speed=-1))
+        logged = []
+        worker.log_signal.connect(logged.append)
+
+        class FakeAI:
+            def detect(self, frame):
+                return []
+
+            def classify(self, crops):
+                return []
+
+        worker.ai = FakeAI()
+        worker.process_frame(np.zeros((40, 40, 3), np.uint8), 1.0, 0)
+        worker.process_frame(np.zeros((40, 40, 3), np.uint8), 1.033, 1)
+        self.assertEqual(len(logged), 1)
+        self.assertIn("track_slack", logged[0])
+        self.assertIn("track_max_speed", logged[0])
+
+
 class StorageTests(unittest.TestCase):
     def test_persist_dedup_status_and_csv(self):
         with tempfile.TemporaryDirectory() as d:

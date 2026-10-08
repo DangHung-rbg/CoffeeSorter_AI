@@ -18,6 +18,8 @@ Tham số thêm:
   --use-clip-settings                 dùng vùng làn, vạch và chiều chạy đã lưu trong .json của clip
   --settings file.json                một file cấu hình kiểu data\settings.json, do người chạy chỉ rõ
   --set direction=down --set "lanes=[[[0,0],[0.5,0],[0.5,1],[0,1]]]"
+  --set tracker=v1                    chạy bằng tracker cũ để so với tracker mặc định (v2); các tham số track_* của v2
+                                      (xem config.py) cũng đổi được bằng --set, ví dụ --set track_coast_seconds=0
   --reference passages.json --tolerance 0.5      so chuỗi lệnh từng làn với các lần hạt đi qua (xem dưới)
   --save-events D:\Project\replay-events         lưu ảnh đã vẽ của khung hình phát mỗi lệnh
   --sealed-test                       mở clip KIỂM TRA niêm phong; chỉ dùng khi chủ dự án đã duyệt lần đánh giá.
@@ -27,6 +29,15 @@ Tham số thêm:
 
 Cấu hình luôn bắt đầu từ config.DEFAULTS, rồi tới cấu hình trong clip (chỉ khi có --use-clip-settings), rồi file
 --settings, rồi --set. Công cụ không bao giờ tự đọc data\settings.json. Cấu hình đang dùng được in ra và ghi vào báo cáo.
+
+Mỗi khung được đưa vào đường xử lý kèm giờ của nó trong clip (cột seconds của .csv, hoặc dấu thời gian của file video)
+và số thứ tự của nó, như app đưa giờ khung tới nơi và số thứ tự khung của camera: tracker v2 ghép hạt theo thời gian
+trôi qua giữa hai khung được xử lý, tính bằng số khung đã qua nhân chu kỳ khung (domain.FrameClock), nên các chế độ
+bỏ khung dưới đây cho nó đúng điều kiện của app thật và dấu thời gian không đều của clip không làm lạc vết.
+  --stamp-jitter-ms 8 --stamp-tick-ms 15.6   thử với đồng hồ của app thật: mỗi khung tới muộn ngẫu nhiên 0–8 ms và
+                                      đồng hồ chỉ nhảy từng nấc 15,6 ms. Kết quả phải giống lần chạy không có hai tham số này.
+Báo cáo ghi tracker đang dùng và, với mỗi lệnh, "predicted": true nếu lệnh được phát theo vị trí dự đoán (hạt khuất
+ngay trước vạch); score.predicted là tổng số lệnh như vậy.
 
 Chế độ realtime làm như luồng camera của app (video_thread.LatestCamera): một đồng hồ chạy suốt clip; xử lý xong một
 khung (tốn d giây) thì lấy ngay khung mới nhất đã tới trước lúc đó, các khung ở giữa bị bỏ; chưa có khung nào mới
@@ -80,6 +91,7 @@ import hashlib
 import json
 import math
 import platform
+import random
 import statistics
 import subprocess
 import sys
@@ -92,6 +104,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import config
+from domain import TRACK_KEYS
 from pipeline import FramePipeline
 
 EMPTY_GROUP = "bang-tai-trong"
@@ -113,9 +126,12 @@ REPLAY_KEYS = (
     "group_margin",
     "min_observations",
     "lanes",
+    # Tracker đang dùng ("v2" hoặc "v1") và các tham số của tracker v2: đổi là đổi số lệnh, nên báo cáo phải ghi.
+    "tracker",
+    *TRACK_KEYS,
 )
 CLIP_KEYS = ("lanes", "trigger_fraction", "direction")
-ITEM_KEYS = ("lane", "route", "color", "confidence", "probabilities", "observations", "track_id")
+ITEM_KEYS = ("lane", "route", "color", "confidence", "probabilities", "observations", "track_id", "predicted")
 THRESHOLD_KEYS = ("max_empty_items", "min_empty_seconds", "max_count_error", "min_correct", "min_correct_group",
                   "max_uncertain")
 VERDICT_TEXT = {"pass": "ĐẠT", "fail": "KHÔNG ĐẠT", "incomplete": "CHƯA ĐỦ DỮ LIỆU"}
@@ -487,6 +503,11 @@ def check_settings(settings):
     for key in ("detector", "classifier"):
         if not isinstance(settings[key], str) or not settings[key]:
             raise ClipError(f"Cấu hình {key} phải là đường dẫn file model.")
+    if settings["tracker"] not in ("v1", "v2"):
+        raise ClipError(f"Cấu hình tracker phải là v2 hoặc v1; nhận {settings['tracker']!r}.")
+    for key in TRACK_KEYS:
+        if not is_number(settings[key]) or not math.isfinite(settings[key]) or settings[key] < 0:
+            raise ClipError(f"Cấu hình {key} phải là số không âm; nhận {settings[key]!r}.")
     lanes = settings["lanes"]
     valid = isinstance(lanes, list) and all(
         isinstance(polygon, list)
@@ -569,6 +590,20 @@ def after_realtime(times, index, clock, seconds):
     return index + 1, times[index + 1] if index + 1 < len(times) else done
 
 
+def arrival_stamp(seconds, index, mode):
+    """Giờ tới nơi giả lập của một khung hình, để thử tracker với đồng hồ của app thật thay vì giờ đúng của clip.
+
+    --stamp-jitter-ms J: khung tới muộn một quãng ngẫu nhiên từ 0 tới J ms (cùng một khung luôn cho cùng một số).
+    --stamp-tick-ms T: đồng hồ chỉ nhảy từng nấc T ms (time.monotonic trên Windows nhảy nấc 15,6 ms).
+    """
+    jitter, tick = mode.get("stamp_jitter_ms"), mode.get("stamp_tick_ms")
+    if jitter:
+        seconds += random.Random(index).uniform(0, jitter / 1000)
+    if tick:
+        seconds = math.floor(seconds * 1000 / tick) * tick / 1000
+    return seconds
+
+
 def save_image(folder, name, image):
     """Ghi ảnh JPEG vào file mới (imencode, vì cv2.imwrite không ghi được đường dẫn có dấu trên Windows)."""
     ok, data = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 90])
@@ -606,11 +641,17 @@ def replay_clip(clip, settings, ai, mode, first=0, stop=None, image_dir=None):
     try:
         index = first + mode["phase"]
         clock = clip.times[index]
+        stamp = None
         while index < stop:
             frame = reader.read(index)
+            # Giờ tới nơi không bao giờ lùi, như luồng camera của app.
+            arrived = arrival_stamp(clip.times[index], index, mode)
+            stamp = arrived if stamp is None else max(stamp, arrived)
             started = time.perf_counter()
             # Vẽ hình như app (draw mặc định), để thời gian đo được là thời gian của process_frame trong app.
-            annotated, events = pipeline.process(frame)
+            # Giờ và số thứ tự của khung trong clip đi cùng khung hình, như app đưa giờ khung tới nơi và số thứ tự
+            # khung của camera: tracker tính thời gian trôi qua từ hai số đó (domain.FrameClock).
+            annotated, events = pipeline.process(frame, when=stamp, index=index)
             elapsed = time.perf_counter() - started
             durations.append(elapsed)
             indices.append(index)
@@ -669,6 +710,8 @@ def score_items(items, group, expected, min_observations):
         "uncertain": per_route["X"],
         # Hạt có ít lần quan sát hơn min_observations luôn bị app xếp "chưa chắc"; phần còn lại là do phiếu.
         "few_observations": few,
+        # Lệnh phát theo vị trí dự đoán: hạt khuất ngay trước vạch (chỉ tracker v2 mới có).
+        "predicted": sum(bool(item.get("predicted")) for item in items),
         "uncertain_by_vote": per_route["X"] - few,
         # Hai số này là hiệu của cả clip (số lệnh trừ số hạt), không phải số hạt bị thừa hay sót.
         "extra": max(0, len(items) - expected) if expected is not None else None,
@@ -1045,6 +1088,8 @@ def print_clip(report):
         print(f"  Đúng nhóm {score['correct']}, sai nhóm {score['wrong']}, chưa chắc {score['uncertain']}.")
     print(f"  Lệnh có dưới {report['settings']['min_observations']} lần quan sát: {score['few_observations']}; "
           f"số lần quan sát -> số lệnh: {score['observation_histogram']}")
+    print(f"  Tracker {report['settings']['tracker']}; lệnh phát theo vị trí dự đoán (hạt khuất ngay trước vạch): "
+          f"{score['predicted']}.")
     alignment = report["alignment"]
     if alignment is not None:
         print(f"So với file tham chiếu (lệch tối đa {alignment['tolerance_seconds']:g} giây): khớp "
@@ -1126,6 +1171,10 @@ def parse_args(argv):
     parser.add_argument("--step", type=int, help="với --mode every: xử lý mỗi khung thứ N")
     parser.add_argument("--process-ms", type=float, help="với --mode realtime: thời gian xử lý cố định mỗi khung")
     parser.add_argument("--phase", type=int, help="với every và realtime: bắt đầu từ khung thứ K của đoạn được chạy")
+    parser.add_argument("--stamp-jitter-ms", type=float,
+                        help="giờ đưa cho tracker = giờ của clip + một quãng muộn ngẫu nhiên từ 0 tới ngần này ms")
+    parser.add_argument("--stamp-tick-ms", type=float,
+                        help="giờ đưa cho tracker chỉ nhảy từng nấc ngần này ms (đồng hồ thô của Windows: 15.6)")
     parser.add_argument("--frames", help="A:B, chỉ với file video thường: từ khung A tới khung B-1")
     parser.add_argument("--group", choices=KNOWN_GROUPS, help="nhóm của file video thường")
     parser.add_argument("--count", type=int, help="số hạt của file video thường")
@@ -1163,7 +1212,14 @@ def replay_mode(args):
     if args.tolerance < 0:
         raise ClipError("--tolerance không được âm.")
     step = args.step if args.mode == "every" else 1 if args.mode == "all" else None
-    return {"name": args.mode, "step": step, "process_ms": args.process_ms, "phase": args.phase or 0}
+    mode = {"name": args.mode, "step": step, "process_ms": args.process_ms, "phase": args.phase or 0}
+    for name in ("stamp_jitter_ms", "stamp_tick_ms"):
+        value = getattr(args, name, None)
+        if value is not None:
+            if not (math.isfinite(value) and value > 0):
+                raise ClipError("--" + name.replace("_", "-") + " phải là số dương.")
+            mode[name] = value
+    return mode
 
 
 def frame_range(text, clip, mode):

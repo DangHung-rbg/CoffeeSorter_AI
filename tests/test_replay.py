@@ -739,6 +739,57 @@ class SettingsTests(ReplayCase):
         self.assertIn("trigger_fraction = 0.5", printed)
         self.assertIn("clip app_settings: lanes, trigger_fraction, direction", printed)
 
+    def test_tracker_choice_and_frame_times_reach_the_pipeline_and_the_report(self):
+        # Mỗi khung thứ 10: hạt đi 120 px giữa hai khung được xử lý (0,33 giây). Tracker v2 ghép theo giờ của khung
+        # trong clip mà công cụ đưa kèm; nếu giờ không tới được đường xử lý (coi như 1/30 giây) thì bước này quá
+        # xa và không có lệnh nào. Tracker v1 chỉ ghép trong 100 px nên không phát được lệnh nào.
+        (sidecar,) = write_clip(self.clips, "chin_t", "chin", 60, [(1, 0, "R")], count_in=1)
+        code, printed, report = self.run_tool(sidecar, "--mode", "every", "--step", 10)
+        self.assertEqual((code, summary(report)), (0, [(30, 1, "R", 4)]))
+        self.assertEqual(report["settings"]["tracker"], "v2")
+        self.assertEqual({key: report["settings"][key] for key in replay.TRACK_KEYS},
+                         {key: config.DEFAULTS[key] for key in replay.TRACK_KEYS})
+        self.assertIn("tracker = \"v2\"", printed)
+        code, printed, report = self.run_tool(sidecar, "--mode", "every", "--step", 10, "--set", "tracker=v1")
+        self.assertEqual((code, summary(report), report["settings"]["tracker"]), (0, [], "v1"))
+        self.assertIn("--set tracker", report["settings_sources"])
+        # Tham số của tracker cũng đổi được bằng --set và được ghi vào báo cáo.
+        code, printed, report = self.run_tool(sidecar, "--mode", "every", "--step", 10, "--set", "track_max_speed=0.5")
+        self.assertEqual((summary(report), report["settings"]["track_max_speed"]), ([], 0.5))
+        for wrong in ("tracker=v3", "tracker=2", "track_max_speed=-1", "track_gap_seconds=\"lâu\""):
+            code, printed, report = self.run_tool(sidecar, "--set", wrong)
+            self.assertEqual((code, report), (2, None), wrong)
+
+    def test_frame_numbers_reach_the_pipeline_and_arrival_stamps_do_not_change_the_items(self):
+        # Công cụ đưa số thứ tự của từng khung cho đường xử lý, như app đưa số thứ tự khung của camera. Vì vậy giờ
+        # khung tới nơi có lệch (mỗi khung muộn ngẫu nhiên tới 20 ms, đồng hồ nhảy nấc 15,6 ms) thì lệnh vẫn y như cũ.
+        (sidecar,) = write_clip(self.clips, "chin_s", "chin", 60, [(1, 0, "R"), (2, 6, "U")], count_in=2)
+        code, printed, plain = self.run_tool(sidecar)
+        self.assertEqual((code, len(plain["items"])), (0, 2))
+        self.assertNotIn("stamp_jitter_ms", plain["mode"])
+        code, printed, noisy = self.run_tool(sidecar, "--stamp-jitter-ms", 20, "--stamp-tick-ms", 15.6)
+        self.assertEqual((code, summary(noisy)), (0, summary(plain)))
+        self.assertEqual((noisy["mode"]["stamp_jitter_ms"], noisy["mode"]["stamp_tick_ms"]), (20.0, 15.6))
+        calls = []
+        original = replay.FramePipeline.process
+
+        def spy(pipeline, frame, **options):
+            calls.append((options.get("index"), options.get("when")))
+            return original(pipeline, frame, **options)
+
+        with unittest.mock.patch.object(replay.FramePipeline, "process", spy):
+            self.run_tool(sidecar, "--mode", "every", "--step", 10, "--stamp-tick-ms", 15.6)
+        self.assertEqual([index for index, _ in calls], list(range(0, 60, 10)))
+        self.assertTrue(all(abs(when * 1000 / 15.6 - round(when * 1000 / 15.6)) < 1e-6 for _, when in calls))
+        self.assertEqual([when for _, when in calls], sorted(when for _, when in calls))
+        for wrong in (("--stamp-jitter-ms", -1), ("--stamp-tick-ms", 0)):
+            self.assertEqual(self.run_tool(sidecar, *wrong)[0], 2, wrong)
+        # Cùng một khung luôn được cùng một giờ: chạy lại là ra đúng kết quả đó.
+        mode = {"stamp_jitter_ms": 20.0}
+        self.assertEqual(replay.arrival_stamp(1.0, 7, mode), replay.arrival_stamp(1.0, 7, mode))
+        self.assertTrue(1.0 <= replay.arrival_stamp(1.0, 7, mode) <= 1.02)
+        self.assertEqual(replay.arrival_stamp(1.0, 7, {}), 1.0)
+
 
 class ScoringTests(ReplayCase):
     ITEMS = [
@@ -792,11 +843,32 @@ class ScoringTests(ReplayCase):
             with self.assertRaises(replay.ClipError, msg=wrong):
                 replay.expected_count({"count_in": 12, "count_out": wrong})
 
-    def test_fruit_clip_end_to_end(self):
-        # Hai hạt đỏ đúng, một hạt vàng (sai nhóm), một hạt trắng (phiếu không rõ), một hạt đỏ chỉ hiện ra sát vạch.
+    def test_fruit_first_seen_right_at_the_gate_waits_for_a_third_sighting_with_tracker_v2(self):
+        # Cùng kịch bản với test kế tiếp, chạy bằng tracker mặc định (v2). Hạt đỏ cuối cùng chỉ hiện ra một khung
+        # trước vạch. v1 phát lệnh ngay ở lần thấy thứ hai (khung 70, 2 lần quan sát nên là "chưa chắc"). v2 chỉ
+        # phát lệnh khi vết đã có hai bước xuôi làn rõ ràng, tức ba lần thấy, để hai khung sai nhấp nháy ở hai
+        # bên vạch không thành một lệnh: lệnh của hạt này ra muộn một khung (khung 71), đủ 3 phiếu nên đúng nhóm R.
         fruits = [(1, 0, "R"), (2, 5, "R"), (3, 10, "U"), (4, 15, "X"), (1, 40, "R", 29)]
         (sidecar,) = write_clip(self.clips, "chin_i", "chin", 80, fruits, count_in=5, count_out=4)
         code, printed, report = self.run_tool(sidecar.with_suffix(".avi"))
+        self.assertEqual(code, 0)
+        self.assertEqual(report["settings"]["tracker"], "v2")
+        self.assertEqual(summary(report), [(30, 1, "R", 31), (35, 2, "R", 31), (40, 3, "U", 31), (45, 4, "X", 31), (71, 1, "R", 3)])
+        score = report["score"]
+        self.assertEqual((score["items"], score["correct"], score["wrong"], score["uncertain"]), (5, 3, 1, 1))
+        self.assertEqual((score["extra"], score["missing"], score["few_observations"], score["uncertain_by_vote"]), (1, 0, 0, 1))
+        self.assertEqual(score["observation_histogram"], {"3": 1, "31": 4})
+        self.assertEqual(score["predicted"], 0)
+        self.assertEqual([item["predicted"] for item in report["items"]], [False] * 5)
+        self.assertIn("Làn 1, 2 lệnh: khung 30 (1.000 s) R, khung 71 (2.367 s) R", printed)
+        self.assertIn("Tracker v2; lệnh phát theo vị trí dự đoán (hạt khuất ngay trước vạch): 0.", printed)
+
+    def test_fruit_clip_end_to_end(self):
+        # Hai hạt đỏ đúng, một hạt vàng (sai nhóm), một hạt trắng (phiếu không rõ), một hạt đỏ chỉ hiện ra sát vạch.
+        # Các con số của test này là của tracker cũ (v1), giữ nguyên; kỳ vọng của v2 nằm ở test ngay phía trên.
+        fruits = [(1, 0, "R"), (2, 5, "R"), (3, 10, "U"), (4, 15, "X"), (1, 40, "R", 29)]
+        (sidecar,) = write_clip(self.clips, "chin_i", "chin", 80, fruits, count_in=5, count_out=4)
+        code, printed, report = self.run_tool(sidecar.with_suffix(".avi"), "--set", "tracker=v1")
         self.assertEqual(code, 0)
         self.assertEqual(summary(report), [(30, 1, "R", 31), (35, 2, "R", 31), (40, 3, "U", 31), (45, 4, "X", 31), (70, 1, "X", 2)])
         self.assertEqual(summary(report), scene_items(fruits, range(80)))
@@ -1480,19 +1552,35 @@ class ReportTests(ReplayCase):
 @unittest.skipUnless(os.environ.get("COFFEE_SLOW_TESTS") == "1" and V2.is_file(),
                      "chạy chậm: đặt COFFEE_SLOW_TESTS=1 và cần clip thử v2")
 class RealModelRegressionTests(unittest.TestCase):
-    def test_v2_with_the_real_models_emits_the_four_known_items(self):
+    def replay_v2_clip(self, *extra):
         with tempfile.TemporaryDirectory() as folder:
             with contextlib.redirect_stdout(io.StringIO()):
-                code = replay.main([str(V2), "--out", folder])
+                code = replay.main([str(V2), "--out", folder, *extra])
             (path,) = Path(folder).glob("*.json")
             report = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(code, 0)
         self.assertEqual(report["mode"]["name"], "all")
         self.assertEqual((report["settings"]["direction"], report["settings"]["trigger_fraction"], report["settings"]["lanes"]),
                          ("down", 0.8, []))
+        self.assertEqual(report["frames"]["processed"], 153)
+        return report
+
+    def test_v2_with_the_real_models_emits_the_four_known_items(self):
+        # Các con số này là của tracker cũ (v1), giữ nguyên.
+        report = self.replay_v2_clip("--set", "tracker=v1")
         self.assertEqual([(item["frame"], item["lane"], item["route"]) for item in report["items"]],
                          [(54, 3, "R"), (71, 2, "U"), (78, 1, "X"), (85, 1, "U")])
-        self.assertEqual(report["frames"]["processed"], 153)
+
+    def test_v2_clip_with_the_default_tracker_emits_the_same_four_fruit(self):
+        # Tracker mặc định (v2): vẫn bốn hạt đó, đúng làn và đúng nhóm. Hạt đầu tiên nằm yên hơn một giây rồi mới
+        # lăn chậm qua vạch; v2 coi vết nằm yên là vết đứng yên, hạt lăn đi thành vết mới và phiếu chỉ tính từ lúc
+        # đó. Hạt thứ hai có lệnh muộn một khung (72 thay vì 71): khung của nó dài ra về phía cuối làn đúng lúc qua
+        # vạch, v2 tính vị trí theo mép khung còn chạy đúng nhịp nên tâm ước lượng qua vạch ở khung kế.
+        report = self.replay_v2_clip()
+        self.assertEqual(report["settings"]["tracker"], "v2")
+        self.assertEqual([(item["frame"], item["lane"], item["route"]) for item in report["items"]],
+                         [(54, 3, "R"), (72, 2, "U"), (78, 1, "X"), (85, 1, "U")])
+        self.assertEqual(report["score"]["predicted"], 0)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,13 @@ from ai_engine import CoffeeAI
 from pipeline import FramePipeline, draw_guides, fit_width, orient
 
 
+def file_time(stamp, previous):
+    """Giờ của một khung đọc từ file video: dấu thời gian của file nếu nó tăng, không thì khung trước + 1/30 giây."""
+    if previous is None:
+        return max(stamp, 0.0)
+    return stamp if stamp > previous else previous + 1 / 30
+
+
 def camera_preview(frame, settings):
     """Draw only lane guides on a fresh camera image, never stale AI boxes."""
     out = fit_width(frame).copy()
@@ -28,6 +35,7 @@ class LatestCamera:
         self.sequence = 0
         self.frame = None
         self.received = 0.0
+        self.stamp = 0.0
         self.error = None
         self.backend = ""
         self.thread = threading.Thread(
@@ -62,6 +70,9 @@ class LatestCamera:
             self.frame = frame.copy()
             self.sequence += 1
             self.received = time.monotonic()
+            # Giờ khung tới nơi cho tracker: perf_counter mịn tới dưới micro giây. time.monotonic trên Windows với
+            # Python 3.11 chỉ nhảy từng nấc 15,6 ms, hai khung liền nhau có thể mang cùng một giờ.
+            self.stamp = time.perf_counter()
             self.condition.notify_all()
 
     def _run(self):
@@ -115,7 +126,7 @@ class LatestCamera:
             while not self.cancel.is_set():
                 self.check()
                 if self.sequence > after:
-                    return self.sequence, self.frame, self.received
+                    return self.sequence, self.frame, self.stamp
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise RuntimeError(
@@ -206,6 +217,8 @@ class VideoAIThread(QThread):
                 "AI sẵn sàng: xanh/vàng → khối 1; nâu/đen → khối 2; đỏ → cuối."
             )
             sequence = 0
+            when = None
+            index = -1
             while not self.cancel.is_set():
                 start = time.perf_counter()
                 if self.live is not None:
@@ -213,7 +226,11 @@ class VideoAIThread(QThread):
                     pending = None
                     if result is None:
                         break
-                    sequence, frame, received = result
+                    # when: giờ khung này tới nơi; sequence: số thứ tự của nó trong dòng khung của camera (khung bị
+                    # bỏ vì máy bận vẫn được đếm). Tracker tính thời gian trôi qua từ hai số đó, nên khung bị bỏ
+                    # hay khung tới muộn không làm lạc vết.
+                    sequence, frame, when = result
+                    index = sequence
                     self.live.check()
                     frame = orient(frame, self.settings.get("rotation", 0))
                 else:
@@ -221,7 +238,9 @@ class VideoAIThread(QThread):
                     if not ok:
                         self.log_signal.emit("Đã xem hết video.")
                         return
-                annotated = self.process_frame(frame)
+                    when = file_time(self.cap.get(cv2.CAP_PROP_POS_MSEC) / 1000, when)
+                    index += 1
+                annotated = self.process_frame(frame, when, index)
                 if self.cancel.is_set():
                     break
                 self.frame_ready_signal.emit(annotated)
@@ -236,12 +255,21 @@ class VideoAIThread(QThread):
                 self.cap.release()
             self.camera_status_signal.emit(False)
 
-    def process_frame(self, frame):
-        """Xử lý một khung hình bằng đường xử lý dùng chung và phát các quyết định của nó."""
+    def process_frame(self, frame, when=None, index=None):
+        """Xử lý một khung hình bằng đường xử lý dùng chung và phát các quyết định của nó.
+
+        when: giờ khung hình tới nơi (giây, chỉ tăng); index: số thứ tự của khung trong dòng khung của camera hay
+        của file. Không đưa thì đường xử lý coi mỗi khung cách nhau 1/30 giây.
+        """
         if self.pipeline is None:
             self.pipeline = FramePipeline(self.settings, self.ai)
+            if self.pipeline.rejected_settings:
+                self.log_signal.emit(
+                    "Cấu hình tracker có giá trị không dùng được, đã thay bằng mặc định: "
+                    + ", ".join(self.pipeline.rejected_settings)
+                )
         annotated, events = self.pipeline.process(
-            frame, health=self.live.check if self.live is not None else None
+            frame, health=self.live.check if self.live is not None else None, when=when, index=index
         )
         for event in events:
             if not self.cancel.is_set():

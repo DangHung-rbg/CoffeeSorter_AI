@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 
 import config
-from domain import LaneTracker, lane_at, route_from_probabilities
+from domain import FrameClock, GateTracker, LaneTracker, lane_at, route_from_probabilities
 from storage import now
 
 MAX_WIDTH = 960
@@ -67,11 +67,24 @@ class FramePipeline:
     def __init__(self, settings, ai):
         self.settings = dict(settings)
         self.ai = ai
-        self.tracker = LaneTracker()
+        # "v1" giữ nguyên tracker cũ để chủ máy quay về được; mọi giá trị khác dùng tracker v2.
+        self.v1 = self.settings.get("tracker", config.DEFAULTS["tracker"]) == "v1"
+        self.tracker = LaneTracker() if self.v1 else GateTracker(self.settings)
+        # Tham số tracker sai kiểu trong cấu hình (chữ, null, số âm): tracker dùng giá trị mặc định; app ghi ra log.
+        self.rejected_settings = [] if self.v1 else list(self.tracker.rejected)
+        self.clock = FrameClock()
         self.sequence = 0
+        self.predicted_items = 0  # số lệnh phát theo vị trí dự đoán (chỉ tracker v2)
 
-    def process(self, frame, health=None, draw=True):
-        """Trả về (ảnh đã vẽ hoặc None, danh sách quyết định phát ra ở khung này)."""
+    def process(self, frame, health=None, draw=True, when=None, index=None):
+        """Trả về (ảnh đã vẽ hoặc None, danh sách quyết định phát ra ở khung này).
+
+        when: giờ khung hình tới nơi, tính bằng giây trên một đồng hồ chỉ tăng (giờ luồng camera nhận khung, hoặc
+        giờ của khung trong clip). index: số thứ tự của khung trong dòng khung của camera hay của clip (khung bị
+        bỏ vẫn được đếm). Tracker v2 ghép hạt theo thời gian trôi qua giữa hai khung được xử lý; có index thì thời
+        gian đó là số khung camera đã qua nhân chu kỳ khung (domain.FrameClock), vì giờ tới nơi của từng khung
+        không đều. Không đưa gì thì coi mỗi lần gọi cách nhau 1/30 giây. Tracker v1 không dùng thời gian.
+        """
         frame = fit_width(frame)
         h, w = frame.shape[:2]
         gate = h * self.settings["trigger_fraction"]
@@ -84,9 +97,15 @@ class FramePipeline:
                 ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2), regions
             )
             detections = [d for d in detections if lane_of(d[0])]
-        tracked = self.tracker.update(
-            detections, w, gate, self.settings["direction"], lane_of
-        )
+        if self.v1:
+            tracked = self.tracker.update(
+                detections, w, gate, self.settings["direction"], lane_of
+            )
+            due = None
+        else:
+            tracked, due = self.tracker.update(
+                detections, w, h, gate, self.settings["direction"], lane_of, self.clock.at(when, index)
+            )
         pending = []
         crops = []
         for t, conf in tracked:
@@ -109,15 +128,18 @@ class FramePipeline:
             # Camera chết trong lúc suy luận thì dừng ở đây, không phát quyết định từ hình cũ.
             health()
         # Các hạt cùng làn qua vạch trong một frame: hạt đi trước được xếp trước.
-        order = lambda item: (
-            item[0].lane,
-            (-1 if self.settings["direction"] == "down" else 1)
-            * (item[0].bbox[1] + item[0].bbox[3]),
+        # Tracker v2 đưa sẵn vị trí ước lượng lúc phát lệnh (hạt khuất được tính theo chỗ nó đang tới, không theo
+        # chỗ thấy lần cuối); tracker v1 dùng khung thấy gần nhất.
+        order = lambda t: (
+            t.lane,
+            -t.order
+            if hasattr(t, "order")
+            else (-1 if self.settings["direction"] == "down" else 1) * (t.bbox[1] + t.bbox[3]),
         )
+        if due is None:
+            due = [t for t, _ in tracked if t.crossed and not t.processed]
         events = []
-        for t, detector_conf in sorted(tracked, key=order):
-            if not t.crossed or t.processed:
-                continue
+        for t in sorted(due, key=order):
             p = t.probabilities if t.probabilities is not None else np.ones(5) / 5
             route, color, confidence = route_from_probabilities(
                 p,
@@ -128,6 +150,8 @@ class FramePipeline:
             )
             t.processed = True
             self.sequence += 1
+            predicted = bool(getattr(t, "predicted", False))
+            self.predicted_items += predicted
             events.append(
                 {
                     "seq": self.sequence,
@@ -140,7 +164,9 @@ class FramePipeline:
                     "captured": now(),
                     "observations": t.observations,
                     # Khung của hạt tại khung hình phát lệnh, theo pixel của ảnh đã thu về 960 px.
-                    "bbox": [float(v) for v in t.bbox],
+                    "bbox": [float(v) for v in getattr(t, "place", None) or t.bbox],
+                    # True: hạt khuất ngay trước vạch, lệnh phát theo vị trí dự đoán (chỉ tracker v2).
+                    "predicted": predicted,
                 }
             )
         if not draw:

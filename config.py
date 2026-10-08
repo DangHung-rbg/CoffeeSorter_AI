@@ -36,6 +36,25 @@ DEFAULTS = {
     "group_conf": 0.70,
     "group_margin": 0.15,
     "min_observations": 3,
+    # Tracker: "v2" ghép theo thời gian và tốc độ của hạt; "v1" là cách cũ (IoU/khoảng cách theo pixel, khóa theo làn).
+    "tracker": "v2",
+    # Tham số tracker v2. Quãng đường tính bằng tỉ lệ chiều cao ảnh, tốc độ bằng số chiều cao ảnh mỗi giây.
+    "track_max_speed": 10.0,  # hạt nhanh nhất có thể gặp (đã đo tới 9,4 trên băng tải demo)
+    "track_floor_speed": 0.5,  # hạt chậm hay vừa dừng vẫn được phép đi nhanh tới mức này ở lần thấy kế
+    "track_speed_gain": 2.5,  # giữa hai lần thấy, hạt có thể nhanh lên tối đa bấy nhiêu lần
+    "track_slack": 0.02,  # sai số vị trí khung hạt
+    "track_back": 0.02,  # cho phép lùi nhẹ (khung rung)
+    "track_lateral": 0.08,  # lệch ngang tối đa giữa hai lần thấy
+    "track_gap_seconds": 0.25,  # vết không thấy lại sau ngần này giây thì bỏ (không phát lệnh)
+    "track_min_travel": 0.03,  # lệnh chỉ phát khi cả khung hạt đã đi xuôi làn ít nhất ngần này, qua hai bước rõ ràng
+    "track_park_radius": 0.012,  # vết đứng yên: chỉ nhận khung trong bán kính này
+    "track_park_seconds": 0.5,  # đứng yên ngần này giây thì coi là vết đứng yên
+    "track_park_keep_seconds": 2.0,  # vết đứng yên được giữ ngần này giây sau lần thấy cuối
+    # Hạt khuất khi còn cách vạch không quá ngần này giây đường thì phát lệnh theo dự đoán; 0 = tắt.
+    "track_coast_seconds": 0.1,
+    # Khung có độ tin của detector dưới mức này là khung yếu (khung sai cố định, vệt mờ): được ghép sau khung mạnh,
+    # và chỉ nối vào vết đang chạy khi nằm gần chỗ vết dự đoán; 0 = tắt.
+    "track_weak_conf": 0.6,
     # Vùng từng làn (tứ giác, toạ độ 0–1 theo ảnh); rỗng = chia đều ảnh như cũ.
     "lanes": [],
     "timings": [[100, 80, 300] for _ in range(8)],

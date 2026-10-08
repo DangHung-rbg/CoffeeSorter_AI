@@ -70,9 +70,28 @@ và gom xác suất thành xanh/vàng, chín, nâu/đen. Kết quả yếu hoặ
 4. Giữ “Chỉ xem AI”, nhập tên lô/phiên, bấm BẮT ĐẦU. Kiểm tra đúng màu, đúng làn và số đếm.
 5. Bấm DỪNG & LƯU PHIÊN. Mỗi lần bắt đầu là một phiên mới, không xóa phiên cũ.
 
-Theo vết dựa IoU/khoảng cách trong từng làn. Hạt phải đi một chiều, giãn cách,
-không chồng lên nhau hay vượt nhau. ID có thể sai khi hạt sát nhau/mất hình/đảo chiều;
-không thể bảo đảm nhận đúng từng hạt chỉ bằng đếm FIFO trong các tình huống đó.
+Theo vết (tracker): tab Cấu hình có mục **Cách theo vết hạt**. Mặc định là **v2**: ghép hạt theo
+thời gian trôi qua giữa hai khung hình và tốc độ đo được của chính hạt (hạt nhanh hay khung hình bị bỏ
+vì máy bận không làm lạc vết), không khóa theo làn (tâm hạt nhảy qua lại sát vách vẫn là một hạt),
+khung sai đứng yên không nuốt hạt đang chạy, và hạt khuất ngay trước vạch được phát lệnh ở thời điểm
+dự đoán qua vạch. Lệnh chỉ phát cho hạt đã thấy ít nhất ba lần và thật sự đi xuôi làn. Chọn **v1**
+để quay về cách cũ (IoU/khoảng cách theo pixel trong từng làn) nếu cần. Các tham số `track_*` của v2
+nằm trong `data/settings.json` (quãng đường tính theo tỉ lệ chiều cao ảnh, tốc độ theo số chiều cao ảnh
+mỗi giây), giải thích ở `config.py`; giá trị sai kiểu (chữ, số âm) bị thay bằng mặc định và app ghi một
+dòng vào nhật ký.
+Tracker v2 còn làm ba việc để mỗi hạt đúng một lệnh trên băng tải thật:
+- Thời gian giữa hai khung hình được tính bằng số khung camera đã qua nhân chu kỳ khung, không bằng giờ
+  từng khung tới máy (giờ đó lúc sớm lúc muộn tới cả trăm mili giây dù camera chụp đều). App đưa số thứ tự
+  khung của camera cho tracker; khi phát lại file video trong app, số khung của file được dùng theo cách đó
+  (công cụ `tools/replay.py` cũng vậy, nên dấu thời gian trong file hay trong .csv không làm lệch kết quả).
+- Khung của detector hay dài ra một phía (dính vào đầu chặn cuối làn, dính một khung sai nằm sát hạt):
+  tracker đi theo mép khung còn chạy đúng nhịp thay vì tâm khung.
+- Khung thừa quanh hạt (khung mờ nằm trước mặt hạt, khung bám sau đuôi hạt, vết bị đứt rồi sinh lại) được
+  gộp vào hạt đó: một hạt chỉ có một lệnh. Vì vậy **hai hạt thật chạm đuôi nhau** mà hạt sau chỉ được
+  thấy lần đầu khi đã chạm hạt trước có thể chỉ được một lệnh, trừ khi hạt sau được thấy rõ, tách khỏi hạt
+  trước, trong ít nhất 5 khung hình. Thả hạt giãn cách.
+Hạt phải đi một chiều, giãn cách, không chồng lên nhau hay vượt nhau. ID có thể sai khi hạt sát
+nhau/mất hình/đảo chiều; không thể bảo đảm nhận đúng từng hạt chỉ bằng đếm FIFO trong các tình huống đó.
 Model có phát hiện giả trên ảnh đen/trắng trơn khi thử; phát hiện đứng yên không qua vạch
 sẽ không được đếm. Cần kiểm tra phông băng, ánh sáng và video thật trước khi chạy máy.
 Báo cáo validation trong gói train không phải kiểm định băng chuyền thực tế.

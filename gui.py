@@ -303,6 +303,14 @@ class MainWindow(QMainWindow):
         self.conf.setRange(0.5, 0.99)
         self.conf.setSingleStep(0.05)
         form.addRow("Ngưỡng chắc chắn nhóm:", self.conf)
+        # Tracker v2 là mặc định; v1 là cách cũ, giữ lại để quay về ngay khi cần.
+        self.tracker = QComboBox()
+        for label, value in (
+            ("v2 – ghép theo thời gian và tốc độ của hạt (mặc định)", "v2"),
+            ("v1 – cách cũ (ghép theo khoảng cách pixel, khóa theo làn)", "v1"),
+        ):
+            self.tracker.addItem(label, value)
+        form.addRow("Cách theo vết hạt (tracker):", self.tracker)
         row = QHBoxLayout()
         self.lane_status = QLabel()
         draw = QPushButton("Vẽ vùng làn")
@@ -423,6 +431,8 @@ class MainWindow(QMainWindow):
         self.conf.setValue(s["group_conf"])
         self.direction.setCurrentIndex(0 if s["direction"] == "down" else 1)
         self.rotation.setCurrentIndex(max(0, self.rotation.findData(s.get("rotation", 0))))
+        # Giá trị lạ trong file cấu hình (không phải "v1") được coi là v2, đúng như đường xử lý.
+        self.tracker.setCurrentIndex(max(0, self.tracker.findData(s.get("tracker", config.DEFAULTS["tracker"]))))
         self._set_lanes(s.get("lanes") or [])
         timings = s.get("timings", config.DEFAULTS["timings"])
         if not isinstance(timings, list) or len(timings) != 8:
@@ -449,6 +459,7 @@ class MainWindow(QMainWindow):
             trigger_fraction=self.gate.value() / 100,
             direction="down" if self.direction.currentIndex() == 0 else "up",
             rotation=self.rotation.currentData(),
+            tracker=self.tracker.currentData(),
             group_conf=self.conf.value(),
             lanes=self.lanes,
             timings=[[c.value() for c in cells] for cells in self.timing_inputs],

@@ -2459,6 +2459,9 @@ class ReportTests(ReplayCase):
         self.assertEqual(proof["clip_sha256"], [sha256_file(sidecar.with_suffix(".avi"))])
         self.assertEqual(proof["clip_sha256"], [entry["sha256"] for entry in report["clip"]["files"]])
         self.assertEqual(proof["device"], "AI giả")
+        # Số đầu ra và tên lớp của classifier: AI giả không cho biết (với model thật: tests/test_classifier_outputs.py).
+        self.assertEqual((proof["classifier_outputs"], proof["classifier_classes"]), (None, None))
+        self.assertNotIn("Classifier:", printed)
         self.assertGreaterEqual(datetime.fromisoformat(proof["date"]), started)
         self.assertEqual(proof["command"][0], str(sidecar))
         self.assertEqual(set(proof["git"]), {"commit", "dirty", "changed"})

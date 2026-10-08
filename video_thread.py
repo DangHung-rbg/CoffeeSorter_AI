@@ -185,13 +185,17 @@ class VideoAIThread(QThread):
 
     def run(self):
         try:
-            self.log_signal.emit("Đang nạp detector và classifier coffee-v2…")
+            self.log_signal.emit("Đang nạp detector và classifier…")
             self.ai = CoffeeAI(
                 self.settings["detector"],
                 self.settings["classifier"],
                 self.settings["detector_conf"],
             )
             self.log_signal.emit(f"AI chạy trên: {self.ai.device}")
+            # Classifier 5 màu hay 3 nhóm: với 3 nhóm, app chỉ biết nhóm của hạt, không biết màu.
+            note = getattr(self.ai, "classifier_note", None)
+            if isinstance(note, str) and note:
+                self.log_signal.emit(note)
             source = self.settings["camera"]
             source = int(source) if str(source).isdigit() else source
             is_file = isinstance(source, str) and Path(source).is_file()

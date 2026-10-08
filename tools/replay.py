@@ -68,6 +68,9 @@ bỏ khung dưới đây cho nó đúng điều kiện của app thật và dấ
                                       đồng hồ chỉ nhảy từng nấc 15,6 ms. Kết quả phải giống lần chạy không có hai tham số này.
 Báo cáo ghi tracker đang dùng và, với mỗi lệnh, "predicted": true nếu lệnh được phát theo vị trí dự đoán (hạt khuất
 ngay trước vạch); score.predicted là tổng số lệnh như vậy.
+Báo cáo cũng ghi classifier có mấy đầu ra (provenance.classifier_outputs: 5 màu hoặc 3 nhóm; classifier_classes là
+tên lớp theo thứ tự đầu ra). Với classifier 3 nhóm (U, R, D), "color" của mỗi lệnh chỉ là green / red / brown ghi thay
+cho nhóm và hai ô yellow, black của "probabilities" luôn bằng 0; nhóm của lệnh vẫn là "route".
 
 Chế độ realtime làm như luồng camera của app (video_thread.LatestCamera): một đồng hồ chạy suốt clip; xử lý xong một
 khung (tốn d giây) thì lấy ngay khung mới nhất đã tới trước lúc đó, các khung ở giữa bị bỏ; chưa có khung nào mới
@@ -1134,6 +1137,20 @@ def model_hashes(settings):
     return files
 
 
+def classifier_outputs(ai):
+    """Số đầu ra của classifier đang dùng (5 màu hoặc 3 nhóm); None nếu AI không cho biết."""
+    count = getattr(ai, "classifier_outputs", None)
+    return count if isinstance(count, int) and not isinstance(count, bool) else None
+
+
+def classifier_classes(ai):
+    """Tên lớp theo thứ tự đầu ra của classifier đang dùng; None nếu AI không cho biết."""
+    names = getattr(ai, "class_names", None)
+    if isinstance(names, (list, tuple)) and all(isinstance(name, str) for name in names):
+        return list(names)
+    return None
+
+
 def provenance(settings, ai, argv):
     runtime = sys.modules.get("onnxruntime")
     return {
@@ -1141,6 +1158,11 @@ def provenance(settings, ai, argv):
         "command": list(argv),
         "code": {name: sha256_file(config.BASE_DIR / name) for name in CODE_FILES},
         "models": model_hashes(settings),
+        # Classifier có mấy đầu ra và chúng là gì (ai_engine.CoffeeAI): 5 màu, hoặc 3 nhóm U, R, D. Với 3 nhóm,
+        # "color" của mỗi lệnh chỉ là green / red / brown ghi thay cho nhóm, và hai ô yellow, black của
+        # "probabilities" luôn bằng 0. None: AI đưa vào không cho biết (AI giả của test).
+        "classifier_outputs": classifier_outputs(ai),
+        "classifier_classes": classifier_classes(ai),
         "git": git_state(config.BASE_DIR),
         "device": ai.device,
         "versions": {
@@ -1207,6 +1229,13 @@ def print_settings(settings, sources):
 
 def print_run(report, ai):
     print(f"AI chạy trên: {ai.device}")
+    outputs, classes = report["provenance"]["classifier_outputs"], report["provenance"]["classifier_classes"]
+    if outputs is not None:
+        named = f" ({', '.join(classes)})" if classes else ""
+        print(f"Classifier: {outputs} đầu ra{named}.")
+        if outputs == len(config.GROUPS):
+            print("  Classifier 3 nhóm không cho màu: color của mỗi lệnh chỉ là green / red / brown ghi thay cho nhóm "
+                  "U / R / D.")
     git = report["provenance"]["git"]
     if git["commit"] is None:
         print("Mã nguồn: không đọc được trạng thái git.")

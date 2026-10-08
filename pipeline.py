@@ -40,6 +40,19 @@ def lane_regions(settings, w, h):
     ]
 
 
+def shown_class(color, groups_only=False):
+    """Chữ và màu khung vẽ lên ảnh AI cho một hạt mà đường xử lý đang gọi là `color`.
+
+    Classifier 5 màu: tên màu và màu của nó, như trước nay. Classifier 3 nhóm (groups_only) không cho màu; `color`
+    lúc đó chỉ là ô thay cho nhóm (config.GROUP_SLOT), nên vẽ tên nhóm và màu của nhóm, không vẽ một màu mà model
+    chưa hề đoán.
+    """
+    if not groups_only:
+        return color, config.COLOR_BGR[color]
+    group = config.COLOR_GROUP[color]
+    return config.GROUP_NAMES[group], config.GROUP_BGR[group]
+
+
 def draw_guides(out, settings):
     h, w = out.shape[:2]
     regions = lane_regions(settings, w, h)
@@ -67,6 +80,14 @@ class FramePipeline:
     def __init__(self, settings, ai):
         self.settings = dict(settings)
         self.ai = ai
+        # Classifier 3 nhóm (ai_engine.CoffeeAI.groups_only): ảnh AI ghi tên nhóm thay cho tên màu.
+        self.groups_only = getattr(ai, "groups_only", False) is True
+        # Hạt qua vạch mà chưa có phiếu nào được chia đều cho năm màu, như trước nay; với classifier 3 nhóm thì chia
+        # đều cho ba ô của ba nhóm, để ô vàng và ô đen của model đó luôn bằng 0. Cả hai cách đều ra "chưa chắc".
+        self.no_vote = np.ones(5) / 5
+        if self.groups_only:
+            self.no_vote = np.zeros(5)
+            self.no_vote[[config.COLORS.index(config.GROUP_SLOT[group]) for group in config.GROUPS]] = 1 / 3
         # "v1" giữ nguyên tracker cũ để chủ máy quay về được; mọi giá trị khác dùng tracker v2.
         self.v1 = self.settings.get("tracker", config.DEFAULTS["tracker"]) == "v1"
         self.tracker = LaneTracker() if self.v1 else GateTracker(self.settings)
@@ -140,7 +161,7 @@ class FramePipeline:
             due = [t for t, _ in tracked if t.crossed and not t.processed]
         events = []
         for t in sorted(due, key=order):
-            p = t.probabilities if t.probabilities is not None else np.ones(5) / 5
+            p = t.probabilities if t.probabilities is not None else self.no_vote
             route, color, confidence = route_from_probabilities(
                 p,
                 t.observations,
@@ -183,11 +204,11 @@ class FramePipeline:
                 self.settings["group_margin"],
             )
             x1, y1, x2, y2 = [int(v) for v in t.bbox]
-            bgr = config.COLOR_BGR[color]
+            name, bgr = shown_class(color, self.groups_only)
             cv2.rectangle(out, (x1, y1), (x2, y2), bgr, 2)
             cv2.putText(
                 out,
-                f"L{t.lane} #{t.id} {color} {route} {confidence:.0%}",
+                f"L{t.lane} #{t.id} {name} {route} {confidence:.0%}",
                 (x1, max(18, y1 - 6)),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.5,

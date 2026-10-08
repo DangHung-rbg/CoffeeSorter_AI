@@ -17,6 +17,15 @@ COLOR_BGR = {
     "brown": (70, 110, 170),
     "black": (160, 160, 160),
 }
+# Classifier 3 nhóm (coffee-v3) chỉ cho ba nhóm theo thứ tự này: U = chưa chín, R = chín, D = khô. Nó không cho
+# màu, nên mỗi nhóm được ghi vào ô của MỘT màu thuộc nhóm đó trong vectơ 5 màu mà phần còn lại của app dùng (ô
+# vàng và ô đen luôn bằng 0): điểm của từng nhóm giữ nguyên, và cột color đã lưu chỉ còn là tên thay cho nhóm.
+GROUPS = ("U", "R", "D")
+GROUP_SLOT = {"U": "green", "R": "red", "D": "brown"}
+COLOR_GROUP = {"green": "U", "yellow": "U", "red": "R", "brown": "D", "black": "D"}
+# Tên nhóm và màu khung vẽ lên ảnh AI khi classifier chỉ biết nhóm (chữ của OpenCV không có dấu tiếng Việt).
+GROUP_NAMES = {"U": "chua-chin", "R": "chin", "D": "kho"}
+GROUP_BGR = {"U": (0, 210, 140), "R": (0, 0, 240), "D": (70, 110, 170)}
 SENSOR_PINS = (27, 32, 33, 25, 34, 35, 36, 39)
 MOSFET_PINS = (26, 18, 19, 23, 21, 22, 16, 17)
 DEFAULTS = {

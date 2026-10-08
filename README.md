@@ -56,6 +56,20 @@ RGB/255, NMS. App lấy biểu quyết EMA trên các lần quan sát cùng ID (
 và gom xác suất thành xanh/vàng, chín, nâu/đen. Kết quả yếu hoặc sát ngưỡng là “chưa chắc”.
 `models/model_manifest.json` ghi SHA-256 để đối chiếu đúng file đã gửi.
 
+**Classifier 3 nhóm.** Ngoài classifier 5 màu, app nhận classifier có đúng 3 đầu ra theo thứ tự **U, R, D**
+(chưa chín, chín, khô): chọn file ở tab Cấu hình như mọi classifier khác. Khi nạp, app đọc số đầu ra của file:
+- 5 đầu ra: chạy như trước nay; metadata `class_names` phải ghi green, yellow, red, brown, black.
+- 3 đầu ra: nếu file có metadata `class_names` thì nó phải ghi đúng ba nhóm theo đúng thứ tự, viết một trong ba
+  cách `["U","R","D"]`, `["unripe","ripe","dry"]`, `["chua-chin","chin","kho"]`; thứ tự khác hay tên lớp khác bị từ
+  chối. File không có metadata đó vẫn được nạp, app coi thứ tự là U, R, D và ghi rõ điều này vào nhật ký.
+- Số đầu ra khác (ví dụ 4): app báo lỗi bằng tiếng Việt và không chạy.
+
+Nhật ký ghi `Classifier 5 màu…` hoặc `Classifier 3 nhóm…` ngay sau dòng `AI chạy trên`. Model 3 nhóm không phân
+biệt xanh với vàng, nâu với đen, nên với nó: nhãn trên **Ảnh AI** ghi tên nhóm (`chua-chin`, `chin`, `kho`) thay
+cho tên màu; ngưỡng chắc chắn, bảng đếm, lệnh gửi ESP32 và lịch sử không đổi. Trong SQLite và file CSV, cột
+`color` lúc đó chỉ còn ba giá trị `green`, `red`, `brown` ghi **thay cho nhóm** U, R, D (không phải màu model
+đoán), và hai ô yellow, black của cột `probabilities` luôn bằng 0; cột `route` vẫn là quyết định của app.
+
 ## 3. Chạy xem AI trước
 
 1. Đặt camera nhìn từ trên xuống, thấy đủ 4 làn **trước khối 1**. Các làn phải khớp
@@ -153,6 +167,7 @@ thứ tự ở khối 2 có thể lệch; cần hiệu chỉnh cơ khí và th�
 
 - SQLite: `data/coffee_sorter.sqlite3`, tạo khi mở app, không cần server hay Internet.
 - Mỗi hạt qua vạch camera lưu thời gian, ID, làn, màu, nhóm, xác suất và trạng thái lệnh.
+  Với classifier 3 nhóm, ô màu chỉ là green / red / brown ghi thay cho nhóm (xem mục 2).
 - Lịch sử: tìm theo tên/ngày, xem tổng ba nhóm và từng làn, xuất CSV UTF-8 cho Excel.
 - “Hạt loại” gồm nâu/đen + chưa chắc; cột “Chưa chắc” là phần nằm trong hạt loại,
   không cộng thêm lần nữa vào tổng. Các phiên xem AI ghi rõ PREVIEW, không giả là máy đã tách.

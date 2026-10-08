@@ -1,6 +1,7 @@
-"""Hai model ONNX coffee-v2: YOLO11n phát hiện + EfficientNet phân loại."""
+"""Hai model ONNX: YOLO11n phát hiện + EfficientNet phân loại (5 màu coffee-v2, hoặc 3 nhóm U, R, D)."""
 
 import json
+import unicodedata
 from pathlib import Path
 import cv2
 import numpy as np
@@ -10,6 +11,67 @@ import config
 
 # Trên GPU, mỗi kích thước lô mới tốn ~40 ms khởi tạo, nên classifier luôn chạy lô cố định.
 GPU_BATCH = 8
+# Tên lớp được nhận trong metadata class_names của classifier 3 nhóm, sau khi bỏ dấu, chữ hoa và gạch nối.
+GROUP_ALIASES = {
+    "u": "U", "unripe": "U", "chuachin": "U",
+    "r": "R", "ripe": "R", "chin": "R",
+    "d": "D", "dry": "D", "kho": "D",
+}
+# Ô của ba nhóm trong vectơ 5 màu (xem config.GROUP_SLOT): U vào ô green, R vào ô red, D vào ô brown.
+GROUP_COLUMNS = [config.COLORS.index(config.GROUP_SLOT[group]) for group in config.GROUPS]
+
+
+def _plain(name):
+    """Tên lớp viết thường, không dấu, chỉ còn chữ và số: "Chưa chín" và "chua-chin" đều thành "chuachin"."""
+    text = unicodedata.normalize("NFD", str(name)).lower()
+    return "".join(letter for letter in text if letter.isascii() and letter.isalnum())
+
+
+def classifier_layout(output_shape, metadata):
+    """Classifier có mấy đầu ra và chúng là gì: (số đầu ra, tên lớp theo thứ tự đầu ra, file có ghi tên lớp không).
+
+    Số đầu ra lấy từ cỡ đầu ra [N, số lớp] của file; file không ghi con số đó thì lấy số tên trong metadata
+    class_names. App dùng được hai loại:
+      - 5 đầu ra: năm màu, metadata class_names phải ghi đúng config.COLORS (như trước nay);
+      - 3 đầu ra: ba nhóm theo thứ tự config.GROUPS (U, R, D). Có metadata class_names thì nó phải ghi đúng ba nhóm
+        đó theo đúng thứ tự (xem GROUP_ALIASES); không có thì thứ tự U, R, D được tin theo lời người đưa file.
+    Loại nào khác bị từ chối bằng ValueError.
+    """
+    raw = metadata.get("class_names")
+    names = None
+    if raw is not None:
+        try:
+            names = json.loads(raw)
+        except ValueError:
+            pass
+        if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+            raise ValueError(f"Metadata class_names của classifier phải là một danh sách tên lớp; file ghi {raw!r}")
+    shape = list(output_shape or [])
+    if len(shape) == 2 and isinstance(shape[1], int) and not isinstance(shape[1], bool):
+        count = shape[1]
+    elif names is not None:
+        count = len(names)
+    else:
+        raise ValueError(
+            "Không biết classifier có mấy đầu ra: file không ghi cỡ đầu ra và không có metadata class_names"
+        )
+    if count == len(config.COLORS):
+        if tuple(names or ()) != config.COLORS:
+            raise ValueError(f"Sai thứ tự màu classifier: {names or []}")
+        return count, config.COLORS, True
+    if count == len(config.GROUPS):
+        if names is None:
+            return count, config.GROUPS, False
+        if tuple(GROUP_ALIASES.get(_plain(name)) for name in names) != config.GROUPS:
+            raise ValueError(
+                "Classifier 3 đầu ra phải là ba nhóm theo đúng thứ tự U, R, D (chưa chín, chín, khô); "
+                f"metadata class_names của file ghi {names}"
+            )
+        return count, config.GROUPS, True
+    raise ValueError(
+        f"Classifier có {count} đầu ra; app chỉ dùng được classifier 5 đầu ra (5 màu: "
+        f"{', '.join(config.COLORS)}) hoặc 3 đầu ra (3 nhóm theo thứ tự U, R, D: chưa chín, chín, khô)"
+    )
 
 
 def make_session(path):
@@ -53,11 +115,12 @@ class CoffeeAI:
             or ci.shape[1] != 3
         ):
             raise ValueError("Model phải có đầu vào NCHW RGB float32")
-        classes = json.loads(
-            self.classifier.get_modelmeta().custom_metadata_map.get("class_names", "[]")
+        # 5 đầu ra (5 màu) chạy như trước nay; 3 đầu ra (3 nhóm U, R, D) được đổi sang vectơ 5 màu trong classify.
+        self.classifier_outputs, self.class_names, self.class_names_declared = classifier_layout(
+            self.classifier.get_outputs()[0].shape,
+            self.classifier.get_modelmeta().custom_metadata_map,
         )
-        if tuple(classes) != config.COLORS:
-            raise ValueError(f"Sai thứ tự màu classifier: {classes}")
+        self.groups_only = self.class_names == config.GROUPS
         shape = self.detector.get_outputs()[0].shape
         if len(shape) != 3 or shape[1] != 5:
             raise ValueError(f"Cần YOLO coffee 1 lớp [1,5,N]; nhận {shape}")
@@ -76,6 +139,19 @@ class CoffeeAI:
     @property
     def device(self):
         return "GPU (CUDA)" if self.on_gpu else "CPU"
+
+    @property
+    def classifier_note(self):
+        """Một dòng cho nhật ký của app: classifier đang dùng biết gì."""
+        if not self.groups_only:
+            return "Classifier 5 màu: xanh, vàng, đỏ, nâu, đen."
+        note = (
+            "Classifier 3 nhóm: chưa chín, chín, khô. Model không phân biệt xanh với vàng, nâu với đen: nhãn trên "
+            "ảnh AI ghi tên nhóm; cột color trong lịch sử và file CSV ghi green, red, brown thay cho ba nhóm."
+        )
+        if not self.class_names_declared:
+            note += " File model không ghi tên lớp; app coi thứ tự đầu ra là chưa chín, chín, khô."
+        return note
 
     def _warm_up(self):
         """Chạy thử một lần để lần suy luận đầu của phiên không bị chậm."""
@@ -159,8 +235,16 @@ class CoffeeAI:
             logits = np.asarray(
                 self.classifier.run(None, {self.classifier_name: part})[0]
             )[:actual]
-            if logits.shape != (actual, 5) or not np.isfinite(logits).all():
+            if logits.shape != (actual, self.classifier_outputs) or not np.isfinite(logits).all():
                 raise ValueError("Đầu ra classifier không hợp lệ")
             exp = np.exp(logits - logits.max(axis=1, keepdims=True))
-            rows.extend(exp / exp.sum(axis=1, keepdims=True))
+            probabilities = exp / exp.sum(axis=1, keepdims=True)
+            if self.groups_only:
+                # Ba nhóm U, R, D: xác suất của từng nhóm vào ô của màu thay cho nhóm đó (green, red, brown), ô
+                # yellow và black bằng 0. Tổng theo nhóm mà domain.route_from_probabilities tính ra vẫn đúng là ba
+                # số này, nên ngưỡng và khoảng cách giữa các nhóm không đổi.
+                colors = np.zeros((actual, len(config.COLORS)), probabilities.dtype)
+                colors[:, GROUP_COLUMNS] = probabilities
+                probabilities = colors
+            rows.extend(probabilities)
         return rows

@@ -8,3 +8,4 @@ data/quay_video_loi.txt
 ket_qua_camera.txt
 models/*.onnx
 models/*.onnx.data
+data/settings.json

@@ -1,4 +1,4 @@
-import contextlib, hashlib, io, json, os, queue, shutil, subprocess, sys, tempfile, threading, time, unittest
+import ast, contextlib, hashlib, io, json, math, os, queue, shutil, subprocess, sys, tempfile, threading, time, unittest
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -27,7 +27,8 @@ LAST_AGE = 36  # hạt được vẽ từ y=32, mỗi khung đi 12 px, tới y=4
 DARK = "Ảnh tối; thêm đèn hoặc tăng phơi sáng rồi khóa lại."
 SHORT = "Clip quá ngắn (dưới 30 khung hình)."
 # Những khóa mà cửa sổ ghi hình ghi thêm vào .json sau khi clip đóng, theo việc người ghi làm với clip đó.
-OWNER_KEYS = ("count_out", "count_out_note", "flagged", "live_alarms", "kept_flagged", "usable", "discard_reason")
+OWNER_KEYS = ("count_out", "count_out_note", "count_out_corrected", "flagged", "live_alarms", "kept_flagged", "usable",
+              "discard_reason")
 # Những khóa mà bản ghi hình cũ (trước khi được gia cố) ghi vào .json; clip của bản đó không có khóa nào khác.
 OLD_RECORDER_KEYS = (
     "session", "group", "group_label", "count_in", "count_out", "count_out_note", "note", "app_settings", "clip", "part",
@@ -42,6 +43,10 @@ ADDED_RECORDER_KEYS = (
     "camera_fourcc", "orientation", "seconds_offset", "clock_first", "clock_last", "expected_fps", "leading_gap_ms",
     "trailing_gap_ms", "black_border", "black_border_share", "first_frame", "first_frame_error", "parts_total",
     "count_scope", "flagged", "live_alarms", "kept_flagged", "usable", "discard_reason",
+    # Thêm sau đó: hướng hạt chạy trong hình, tốc độ bình thường của camera và nó từ đâu ra, quãng camera chậm dài
+    # nhất, độ sáng trôi chậm / nhấp nháy nhanh, tên ngắn của từng cảnh báo, các dòng LƯU Ý, và dấu "số đã được sửa".
+    "belt_direction", "camera_fps_measured", "expected_fps_source", "slow_seconds", "slow_fps", "brightness_drift",
+    "brightness_ripple", "warning_kinds", "remarks", "count_out_corrected",
 )
 DEV_CLIPS = Path(os.environ.get("COFFEE_DEV_CLIPS", "D:/Project/coffee-sorter-ai/tests/video"))
 V2 = DEV_CLIPS / "1791356435320_8819735859428398127_8819735859428398127.mp4"
@@ -241,6 +246,10 @@ class ScriptedCamera:
         elif self.end == "camera_stalled":
             if not self.recorder.force_finish():  # camera treo trong read(): cửa sổ tự đóng clip
                 raise AssertionError("luồng ghi hình không đóng được clip")
+        elif self.end == "size_changed":
+            # Camo đổi độ phân giải giữa clip: khung kế tiếp có cỡ khác. Luồng ghi hình tự dừng clip (không ghi
+            # khung đó) còn camera vẫn chạy.
+            return True, cv2.resize(self.idle, (SIZE[0] // 2, SIZE[1] // 2))
         elif not self.recorder.force_finish(ended_by=self.end, error=quay_video.CUT_REASONS[self.end]):
             raise AssertionError("luồng ghi hình không đóng được clip")
         return True, self.idle
@@ -278,13 +287,14 @@ def record_clip(folder, name, info, pictures, stamps, splits=(), end="stop", lea
     return sidecars
 
 
-def owner_marks(sidecars, action, count_out=None, live=(), reason=""):
+def owner_marks(sidecars, action, count_out=None, live=(), reason="", corrected=False):
     """Ghi vào mọi phần của clip đúng những gì cửa sổ ghi hình ghi sau khi clip đóng (RecorderWindow._on_saved và các
     nút bên dưới); RecorderWindowTests so từng khóa với cửa sổ thật.
 
     action: "count" gõ số hạt nhặt lại rồi LƯU (với clip có dấu CẦN SỬA, đó là trả lời "Vẫn dùng, lưu số"),
     "nocount" bấm KHÔNG ĐẾM ĐƯỢC, "discard" bấm CLIP HỎNG – BỎ, None không bấm gì. `live`: sự cố chỉ cửa sổ thấy
-    lúc đang ghi (hình đứng yên, camera treo…).
+    lúc đang ghi (hình đứng yên, camera ngừng đưa hình…). `corrected`: `count_out` là số gõ lại sau khi bấm SỬA SỐ ĐÃ
+    LƯU, thay cho một số đã lưu nhầm.
     """
     parts = [read_summary(path) for path in sidecars]
     flag = {"flagged": True, "live_alarms": list(live)} if live or any(part["flagged"] for part in parts) else {}
@@ -295,7 +305,8 @@ def owner_marks(sidecars, action, count_out=None, live=(), reason=""):
         raise AssertionError("cửa sổ ghi hình không hỏi số hạt nhặt lại của clip này")
     pressed = {
         None: {},
-        "count": dict(flag, count_out=count_out, count_out_note="", **({"kept_flagged": True} if flag else {})),
+        "count": dict(flag, count_out=count_out, count_out_note="", **({"kept_flagged": True} if flag else {}),
+                      **({"count_out_corrected": True} if corrected else {})),
         "nocount": dict(flag, count_out=None, count_out_note="không đếm được"),
         "discard": dict(flag, usable=False, discard_reason=reason or "không ghi lý do",
                         **({"count_out": None, "count_out_note": "clip bị bỏ"} if pending else {})),
@@ -307,21 +318,26 @@ def owner_marks(sidecars, action, count_out=None, live=(), reason=""):
 
 
 def write_clip(folder, name, group, frames, fruits=(), count_in=0, count_out=None, split=None, stamps=None,
-               end="stop", owner=None, live=(), reason="", belt=BELT, lead=PERIOD, tail=PERIOD, **extra):
+               end="stop", owner=None, live=(), reason="", belt=BELT, lead=PERIOD, tail=PERIOD, corrected=False,
+               **extra):
     """Ghi clip bằng công cụ ghi hình thật rồi làm việc người ghi làm sau clip; trả về file .json của từng phần.
 
     `split`: số khung của phần 1 (hoặc danh sách khung mở đầu các phần sau) nếu muốn clip nhiều phần.
-    `owner`: None là người ghi làm đúng quy trình với một clip sạch: gõ số hạt nhặt lại nếu test đưa `count_out`.
+    `owner`: None là người ghi làm đúng quy trình với một clip sạch: gõ số hạt nhặt lại nếu test đưa `count_out`
+    (`corrected`: số đó là số gõ lại sau khi bấm SỬA SỐ ĐÃ LƯU).
     Clip mà công cụ ghi hình đánh dấu CẦN SỬA thì test phải nói rõ người ghi làm gì: "keep" (Vẫn dùng, lưu số),
     "nocount" (KHÔNG ĐẾM ĐƯỢC), "discard" (CLIP HỎNG – BỎ, kèm `reason`) hoặc "left" (không bấm gì). Clip bị cắt
     (`end` khác "stop") thì cửa sổ không hỏi số hạt: chỉ còn None hoặc "discard".
+    `belt`: màu băng tải, hoặc một hàm số khung -> màu khi ánh sáng đổi theo thời gian.
     """
     stamps = stamps or [50.0 + i * PERIOD for i in range(frames)]
+    # Những gì cửa sổ ghi hình đưa cho luồng ghi (RecorderWindow.start_clip), trừ app_settings: test nào cần thì đưa.
     info = {"session": "buoi1", "session_typed": "buoi1", "group": group, "group_label": dict(quay_video.GROUPS)[group],
             "count_in": count_in, "count_out": None, "note": "", "belt_speed": "", "camera": "1", "empty_belt_clip": None,
-            "started_at": "2026-10-08T10:15:00", "opencv": cv2.__version__, "tool": "quay_video.py", **extra}
+            "belt_direction": quay_video.BELT_DIRECTION, "started_at": "2026-10-08T10:15:00", "opencv": cv2.__version__,
+            "tool": "quay_video.py", **extra}
     splits = [] if split is None else [split] if isinstance(split, int) else list(split)
-    pictures = [belt_frame(index, fruits, belt) for index in range(frames)]
+    pictures = [belt_frame(index, fruits, belt(index) if callable(belt) else belt) for index in range(frames)]
     sidecars = record_clip(folder, name, info, pictures, stamps, splits, end, lead, tail)
     flagged = any(read_summary(path)["flagged"] for path in sidecars) or bool(live)
     if owner is None and flagged and end == "stop":
@@ -330,7 +346,7 @@ def write_clip(folder, name, group, frames, fruits=(), count_in=0, count_out=Non
     if owner == "keep" and not flagged:
         raise AssertionError(f"clip thử {name} không có dấu CẦN SỬA nào để người ghi phải chọn 'Vẫn dùng, lưu số'")
     action = {None: None if count_out is None else "count", "keep": "count", "left": None}.get(owner, owner)
-    owner_marks(sidecars, action, count_in if count_out is None else count_out, live, reason)
+    owner_marks(sidecars, action, count_in if count_out is None else count_out, live, reason, corrected)
     return sidecars
 
 
@@ -362,6 +378,61 @@ def summary(report):
 
 def git(folder, *command):
     return subprocess.run(["git", "-C", str(folder), *command], capture_output=True, text=True, encoding="utf-8")
+
+
+def recorder_endings(source):
+    """(các giá trị, những chỗ không đọc được): mọi giá trị ended_by mà mã nguồn của công cụ ghi hình có thể ghi ra.
+
+    Dò cú pháp của `source`, không chạy nó: giá trị mặc định của tham số ended_by, phép gán cho biến ended_by hoặc
+    cho khóa "ended_by", đối số ended_by=… và đối số nằm đúng chỗ tham số ended_by trong lời gọi tới những hàm có
+    tham số đó. Giá trị phải là chữ viết thẳng, hoặc chính biến ended_by được chuyển tiếp; biểu thức nào khác được
+    trả về trong danh sách thứ hai, để test hỏng chứ không lặng lẽ bỏ sót một cách kết thúc mới.
+    """
+    tree = ast.parse(source)
+    values, unclear, takers = set(), [], {}  # takers: tên hàm -> các vị trí (sau self) của tham số ended_by
+
+    def take(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            values.add(node.value)
+        elif not (isinstance(node, ast.Name) and node.id == "ended_by"):
+            unclear.append(ast.unparse(node))
+
+    def is_ended_by(target):
+        if isinstance(target, ast.Subscript):
+            return isinstance(target.slice, ast.Constant) and target.slice.value == "ended_by"
+        return isinstance(target, ast.Name) and target.id == "ended_by"
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            spec = node.args
+            positional = [*spec.posonlyargs, *spec.args]
+            for arg, default in (*zip(positional[len(positional) - len(spec.defaults):], spec.defaults),
+                                 *zip(spec.kwonlyargs, spec.kw_defaults)):
+                if arg.arg == "ended_by" and default is not None:
+                    take(default)
+            names = [arg.arg for arg in positional if arg.arg not in ("self", "cls")]
+            if "ended_by" in names:
+                takers.setdefault(node.name, set()).add(names.index("ended_by"))
+        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if is_ended_by(target) and node.value is not None:
+                    take(node.value)
+                elif isinstance(target, (ast.Tuple, ast.List)) and any(is_ended_by(part) for part in target.elts):
+                    unclear.append(ast.unparse(node))
+        elif isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values):
+                if isinstance(key, ast.Constant) and key.value == "ended_by":
+                    take(value)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None)
+            for place in takers.get(name, ()):
+                if place < len(node.args):
+                    take(node.args[place])
+            for keyword in node.keywords:
+                if keyword.arg == "ended_by":
+                    take(keyword.value)
+    return values, unclear
 
 
 class ReplayCase(unittest.TestCase):
@@ -502,12 +573,15 @@ class ClipReadingTests(ReplayCase):
             self.assertAlmostEqual(seconds, index * PERIOD, places=5)
         code, printed, report = self.run_tool(single)
         self.assertEqual((code, summary(report)), (0, [(30, 1, "R", 31)]))
-        for absent in ("flagged", "kept_flagged", "live_alarms", "part_join"):
+        for absent in ("flagged", "kept_flagged", "live_alarms", "part_join", "remarks", "belt_direction",
+                       "count_out_corrected"):
             self.assertNotIn(absent, report["clip"])
-        # Clip nhiều phần của bản cũ: phần 2 được nối sau khung cuối của phần 1 một chu kỳ trung vị. Camera đứng 0,2
+        # Clip nhiều phần của bản cũ: phần 2 được nối sau khung cuối của phần 1 một chu kỳ trung vị. Camera đứng 0,3
         # giây trước khung 10 (chu kỳ trung vị của phần 1 vẫn là 1/30 giây) và 0,5 giây ở chỗ nối; nửa giây ở chỗ
         # nối thì bản cũ không ghi lại ở đâu cả, nên giờ của phần 2 chỉ là ước lượng và báo cáo nói rõ điều đó.
-        stamps = self.stalled_stamps(50, {10: 0.2, 30: 0.5})
+        # (Một khoảng trống phải dài hơn 200 ms thì công cụ ghi hình mới viết câu "Mất khoảng … khung hình", câu mà
+        # bản cũ cũng viết; quãng đứng đúng 0,2 giây thì bản hiện nay viết một câu khác, bản cũ chưa hề có.)
+        stamps = self.stalled_stamps(50, {10: 0.3, 30: 0.5})
         first, second = write_clip(self.clips, "chin_cu2", "chin", 50, [(1, 10, "R")], count_in=1, split=30,
                                    stamps=stamps, owner="left")
         as_old_recorder([first, second])
@@ -645,9 +719,10 @@ class ClipReadingTests(ReplayCase):
         (whole,) = write_clip(self.clips, "chin_r", "chin", 45, [(1, 0, "R")], count_in=1)
         self.assertEqual((self.run_tool(whole)[0], read_summary(whole)["ended_by"]), (0, "stop"))
         # Mọi lý do tự dừng mà công cụ ghi hình biết (camera mất hình, camera treo, cửa sổ bị đóng, ổ đĩa gần đầy,
-        # không ghi được vào ổ đĩa), mỗi lý do một clip do chính nó ghi và đóng.
+        # không ghi được vào ổ đĩa, camera đổi cỡ hình giữa clip), mỗi lý do một clip do chính nó ghi và đóng. Công
+        # cụ ghi hình có thêm một lý do thì dòng dưới hỏng: ScriptedCamera phải biết gây ra đúng sự cố đó.
         self.assertEqual(set(quay_video.CUT_REASONS),
-                         {"camera_error", "camera_stalled", "window_closed", "disk_full", "write_error"})
+                         {"camera_error", "camera_stalled", "window_closed", "disk_full", "write_error", "size_changed"})
         for reason, text in quay_video.CUT_REASONS.items():
             self.ai.seen.clear()
             (cut,) = write_clip(self.clips, f"chin_{reason}", "chin", 45, [(1, 0, "R")], count_in=1, end=reason)
@@ -670,8 +745,14 @@ class ClipReadingTests(ReplayCase):
                              (True, False, 0))
             self.assertIn(f"CẢNH BÁO lúc quay: {notes[0]}", printed)
             self.assertIn("vẫn chạy vì băng tải trống vẫn đúng là 0 hạt", printed)
+        # Camera đổi cỡ hình: clip do chính lỗi đó cắt (không phải do test đặt ended_by), và khung cỡ khác không nằm
+        # trong file.
+        resized = read_summary(self.clips / "chin_size_changed.json")
+        self.assertEqual((resized["error"], resized["stored_frames"], resized["width"], resized["height"]),
+                         ("Camera đổi độ phân giải giữa clip; clip bị dừng.", 45, *SIZE))
         # Một lý do mà công cụ này chưa biết, hoặc không có lý do nào, cũng là bị cắt: chỉ "stop" mới là dừng đúng.
-        for reason in ("ly_do_moi", None, ""):
+        # Giá trị không phải là chữ (file bị sửa tay) cũng là một lời từ chối, không làm sập công cụ.
+        for reason in ("ly_do_moi", None, "", ["stop"], 5):
             update_summary(whole, ended_by=reason)
             with self.assertRaisesRegex(replay.ClipError, "bị cắt giữa chừng", msg=reason):
                 replay.open_clip(whole)
@@ -747,6 +828,44 @@ class ClipReadingTests(ReplayCase):
         self.assertEqual((code, report["clip"]["count_out"], report["clip"]["count_out_note"], report["score"]["expected_count"]),
                          (0, None, "không đếm được", 1))
         self.assertIn("Ghi chú của người ghi về số hạt nhặt lại: không đếm được", printed)
+
+    def test_fast_light_ripple_is_a_note_of_the_recorder_and_not_a_flag(self):
+        fruits = [(1, 0, "R")]
+
+        def rippling(index):  # đèn nhấp nháy: độ sáng gợn 1 lần mỗi giây, ±8/255 quanh mức trung bình, không trôi
+            return tuple(value + round(8 * math.sin(2 * math.pi * index / 30)) for value in BELT)
+
+        def drifting(index):  # phơi sáng chưa khóa: độ sáng tăng dần 28/255 trong hai giây
+            return tuple(value + round(28 * index / 59) for value in BELT)
+
+        # Công cụ ghi hình chỉ viết một dòng LƯU Ý (remarks) cho ánh sáng nhấp nháy nhanh; clip không mang dấu CẦN SỬA.
+        first, second = write_clip(self.clips, "chin_gon", "chin", 70, fruits, count_in=1, split=35, belt=rippling)
+        one, two = read_summary(first), read_summary(second)
+        for part in (one, two):
+            self.assertEqual((part["flagged"], part["warnings"], len(part["remarks"])), (False, [], 1))
+            self.assertIn("Ánh sáng nhấp nháy nhanh", part["remarks"][0])
+            self.assertTrue(part["brightness_drift"] < quay_video.DRIFT_LIMIT < part["brightness_max"] - part["brightness_min"])
+        # Clip được chạy như một clip sạch; dòng LƯU Ý của mọi phần tới màn hình và báo cáo, mỗi câu một lần.
+        merged = one["remarks"] + [note for note in two["remarks"] if note not in one["remarks"]]
+        code, printed, report = self.run_tool(second)
+        clip = report["clip"]
+        self.assertEqual((code, summary(report)), (0, [(30, 1, "R", 31)]))
+        self.assertEqual((clip["flagged"], clip["kept_flagged"], clip["warnings"], clip["live_alarms"], clip["remarks"]),
+                         (False, False, [], [], merged))
+        for note in merged:
+            self.assertIn(f"LƯU Ý lúc quay: {note}", printed)
+        self.assertEqual(printed.count("LƯU Ý lúc quay:"), len(merged))
+        for absent in ("CẢNH BÁO", "SỰ CỐ", "CẦN SỬA"):
+            self.assertNotIn(absent, printed)
+        self.assertEqual(replay.flagged_clips([report]), [])  # trong báo cáo của buổi quay nó cũng không bị nêu tên
+        # Độ sáng trôi chậm thì vẫn là CẦN SỬA: clip bị từ chối cho tới khi người ghi chọn "Vẫn dùng, lưu số".
+        (drifted,) = write_clip(self.clips, "chin_troi", "chin", 60, fruits, count_in=1, belt=drifting, owner="left")
+        info = read_summary(drifted)
+        self.assertEqual((info["flagged"], info["warning_kinds"], info["remarks"]), (True, ["light"], []))
+        with self.assertRaisesRegex(replay.ClipError, "mang dấu CẦN SỬA") as caught:
+            replay.open_clip(drifted)
+        self.assertIn("Độ sáng thay đổi nhiều trong clip", str(caught.exception))
+        self.assertEqual((self.run_tool(drifted)[0], len(self.ai.seen)), (2, 70))  # không khung nào của nó được xử lý
 
     def test_clip_the_owner_marked_as_spoiled_is_not_replayed(self):
         # CLIP HỎNG – BỎ: công cụ ghi hình ghi usable = false và lý do vào mọi phần; không file nào bị xóa.
@@ -982,10 +1101,63 @@ class ClipReadingTests(ReplayCase):
         self.assertEqual(replay.EMPTY_GROUP, quay_video.EMPTY_GROUP)
         # Công cụ ghi hình thêm một lý do tự dừng mới thì công cụ này phải biết gọi tên nó.
         self.assertEqual(replay.CUT_REASONS, quay_video.CUT_REASONS)
+        # Hướng hạt chạy mà công cụ ghi hình ghi vào mọi clip: công cụ này phải biết nó ứng với direction nào của app.
+        self.assertEqual(replay.BELT_DIRECTIONS[quay_video.BELT_DIRECTION], "down")
         self.assertEqual({replay.base_group(group) for group in replay.KNOWN_GROUPS if replay.is_sealed(group)},
                          set(replay.FRUIT_GROUPS))
         self.assertEqual([replay.name_group(stem) for stem in ("chin_20261008-101500", "Kiem-tra-kho_1_p02", "plain", "do_1")],
                          ["chin", "kiem-tra-kho", None, None])
+
+    def test_every_way_the_recorder_can_end_a_part_is_known_to_replay(self):
+        # Dò chính mã nguồn của công cụ ghi hình: mọi giá trị nó có thể ghi vào ended_by. Thêm một cách kết thúc
+        # mới ở đó (kể cả khi quên thêm vào CUT_REASONS của nó) thì test này hỏng cho tới khi tools/replay.py biết
+        # giá trị đó và quyết định nó là dừng đúng hay bị cắt.
+        source = Path(quay_video.__file__).read_text(encoding="utf-8")
+        written, unclear = recorder_endings(source)
+        self.assertEqual(unclear, [])  # chỗ nào ghi ended_by cũng đọc được: không có giá trị nào bị bỏ sót
+        self.assertEqual(written, set(replay.ENDED_BY), "công cụ ghi hình và tools/replay.py (ENDED_BY, CUT_REASONS) "
+                                                        "không còn biết cùng những giá trị ended_by")
+        self.assertEqual(written, {"stop", "rollover", "camera_error", "camera_stalled", "window_closed", "disk_full",
+                                   "write_error", "size_changed"})
+        self.assertEqual(len(replay.ENDED_BY), len(set(replay.ENDED_BY)))
+        # Chỉ "stop" và "rollover" không phải là bị cắt; mọi giá trị còn lại có tên trong bảng của cả hai công cụ.
+        self.assertEqual(written - {"stop", "rollover"}, set(quay_video.CUT_REASONS))
+        self.assertEqual(written - {"stop", "rollover"}, set(replay.CUT_REASONS))
+        # Phép dò tự nó phải thấy một giá trị mới, viết theo cách nào cũng vậy; nếu không thì các dòng trên vô nghĩa.
+        for added in ('self._finish("ly_do_moi", "lỗi mới")', 'writer.close("ly_do_moi")',
+                      'self.force_finish(ended_by="ly_do_moi")', 'self._close_last("ly_do_moi", None, 0.0)',
+                      'ended_by = "ly_do_moi"', 'summary["ended_by"] = "ly_do_moi"',
+                      'summary.update({"ended_by": "ly_do_moi"})', 'update_summary(path, ended_by="ly_do_moi")',
+                      'pass\n\ndef cut_clip(self, error, ended_by="ly_do_moi"):\n    pass'):
+            grown, unclear = recorder_endings(f"{source}\n\ndef them(self, writer, summary, path):\n    {added}\n")
+            self.assertEqual((grown - written, unclear), ({"ly_do_moi"}, []), added)
+        # Giá trị không viết thẳng thì phép dò nói rõ là nó không đọc được, chứ không coi như không có gì.
+        for hidden in ("self._finish(why)", "writer.close(REASONS[0])", "ended_by, error = why, None"):
+            grown, unclear = recorder_endings(f"{source}\n\ndef them(self, writer, why):\n    {hidden}\n")
+            self.assertEqual((grown, len(unclear)), (written, 1), hidden)
+        # Công cụ này xử lý từng giá trị thế nào, trên một clip hai phần do công cụ ghi hình ghi: phần trước phần cuối
+        # phải là "rollover"; ở phần cuối, "stop" là dừng đúng, "rollover" là còn thiếu phần sau, mọi giá trị khác
+        # là bị cắt và được gọi đúng tên. (Ở đây chỉ đổi giá trị ended_by để đi hết bảng; clip do chính từng sự cố
+        # cắt thì nằm trong test_fruit_clip_cut_short_is_refused_because_its_count_is_no_longer_true.)
+        first, second = write_clip(self.clips, "chin_ket", "chin", 50, [(1, 0, "R")], count_in=1, split=30)
+        for ended in replay.ENDED_BY:
+            update_summary(second, ended_by=ended)
+            if ended == "stop":
+                self.assertEqual(replay.open_clip(first).describe()["ended_by"], "stop")
+                continue
+            wanted = ("thiếu phần" if ended == "rollover"
+                      else f"bị cắt giữa chừng \\(kết thúc vì '{ended}', {replay.CUT_REASONS[ended]};")
+            with self.assertRaisesRegex(replay.ClipError, wanted, msg=ended):
+                replay.open_clip(first)
+        update_summary(second, ended_by="stop")
+        for ended in replay.ENDED_BY:
+            update_summary(first, ended_by=ended)
+            if ended == "rollover":
+                self.assertEqual(len(replay.open_clip(second).times), 50)
+                continue
+            with self.assertRaisesRegex(replay.ClipError, f"chin_ket.json kết thúc vì '{ended}' nhưng clip chin_ket còn "
+                                                          "phần sau", msg=ended):
+                replay.open_clip(second)
 
 
 class ModeTests(ReplayCase):
@@ -1083,14 +1255,16 @@ class ModeTests(ReplayCase):
         self.assertEqual(report["frames"]["processed"] + report["frames"]["skipped"], 80)
 
     def test_realtime_follows_the_recorded_frame_times_not_the_frame_numbers(self):
-        # Camera đứng 0,2 giây trước khung 40, rồi khung 70–75 dồn về cách nhau 2 ms (lúc đó băng tải đã trống).
+        # Camera đứng 0,3 giây trước khung 40, rồi khung 70–75 dồn về cách nhau 2 ms (lúc đó băng tải đã trống).
         stamps, stamp = [], 50.0
         for index in range(80):
-            stamp += 0.0 if index == 0 else 0.2 if index == 40 else 0.002 if 70 <= index < 76 else PERIOD
+            stamp += 0.0 if index == 0 else 0.3 if index == 40 else 0.002 if 70 <= index < 76 else PERIOD
             stamps.append(stamp)
-        # Clip mất khung như vậy bị công cụ ghi hình đánh dấu CẦN SỬA; người ghi vẫn dùng nó.
+        # Clip mất khung như vậy (một khoảng trống dài hơn 200 ms) bị công cụ ghi hình đánh dấu CẦN SỬA; người ghi
+        # vẫn dùng nó.
         (sidecar,) = write_clip(self.clips, "khong-chac_b", "khong-chac", 80, self.FRUITS, count_in=3, stamps=stamps,
                                 owner="keep")
+        self.assertIn("khoảng trống dài nhất 300 ms", read_summary(sidecar)["warnings"][0])
         times = replay.open_clip(sidecar).times
         for index, stamp in enumerate(stamps):
             self.assertAlmostEqual(times[index], stamp - stamps[0], places=5)
@@ -1215,10 +1389,24 @@ class SettingsTests(ReplayCase):
         self.assertEqual((report["settings"]["direction"], report["settings"]["trigger_fraction"]), ("down", 0.8))
         self.assertEqual(summary(report), [(30, 1, "R", 31)])
         self.assertNotIn("SETTINGS_PATH", (ROOT / "tools" / "replay.py").read_text(encoding="utf-8"))
-        # Đưa đích danh file đó bằng --settings thì nó được dùng, và chiều chạy sai cho ra 0 lệnh.
+        self.assertNotIn("CHÚ Ý", printed)
+        # Đưa đích danh file đó bằng --settings thì nó được dùng, và chiều chạy sai cho ra 0 lệnh. Công cụ ghi hình
+        # ghi rõ hạt trong clip chạy từ trên xuống (belt_direction), nên lần chạy đó kèm một dòng CHÚ Ý.
         code, printed, report = self.run_tool(sidecar, "--settings", saved)
         self.assertEqual((report["settings"]["direction"], summary(report)), ("up", []))
         self.assertIn('direction = "up"', printed)
+        self.assertEqual((code, report["clip"]["belt_direction"]), (0, "top_to_bottom"))
+        self.assertIn("CHÚ Ý: công cụ ghi hình ghi clip này với belt_direction = top_to_bottom (direction = down), nhưng "
+                      "cấu hình đang dùng có direction = up", printed)
+        self.assertIn("Thêm --set direction=down.", printed)
+        # Clip không nói hướng (bản ghi hình trước đó, hoặc một giá trị công cụ này không biết): không có gì để so.
+        for stated in ("bottom_to_top", ["top_to_bottom"], None):
+            if stated is None:
+                drop_keys(sidecar, "belt_direction")
+            else:
+                update_summary(sidecar, belt_direction=stated)
+            code, printed, report = self.run_tool(sidecar, "--settings", saved)
+            self.assertEqual((code, "CHÚ Ý" in printed, report["clip"].get("belt_direction")), (0, False, stated))
 
     def test_effective_settings_reach_the_pipeline_and_the_report(self):
         fruits = [(1, 0, "R"), (2, 3, "R"), (3, 6, "R"), (4, 9, "R")]
@@ -1229,7 +1417,12 @@ class SettingsTests(ReplayCase):
         self.assertEqual([item["lane"] for item in report["items"]], [1, 2, 3, 4])
         code, printed, report = self.run_tool(sidecar, "--use-clip-settings")
         self.assertEqual((report["settings"]["direction"], summary(report)), ("up", []))  # chiều lưu trong clip sai
+        # app_settings chỉ là cấu hình của app lúc quay; hướng hạt chạy trong clip là belt_direction, và công cụ nói rõ
+        # khi hai cái trái nhau.
+        self.assertEqual((report["clip"]["app_settings"]["direction"], report["clip"]["belt_direction"]), ("up", "top_to_bottom"))
+        self.assertIn("CHÚ Ý: công cụ ghi hình ghi clip này với belt_direction = top_to_bottom", printed)
         code, printed, report = self.run_tool(sidecar, "--use-clip-settings", "--set", "direction=down")
+        self.assertNotIn("CHÚ Ý", printed)
         self.assertEqual({key: report["settings"][key] for key in stored}, dict(stored, direction="down"))
         # Một vùng làn phủ nửa giữa ảnh: chỉ hai hạt ở giữa được tính, đều là làn 1; vạch ở y=240, tuổi 18.
         self.assertEqual(summary(report), [(21, 1, "R", 19), (24, 1, "R", 19)])
@@ -1985,12 +2178,28 @@ class WindowCamera:
     bản, rồi mất hình (`lose`) hoặc đứng chờ khung kế cho tới khi test đã bấm DỪNG GHI.
 
     Đồng hồ ảo chỉ chạy theo các khung của kịch bản, nên giờ trong clip không phụ thuộc máy nhanh hay chậm.
+    Camera giả đưa khung nhanh hơn nhiều so với nhịp cửa sổ lấy hình xem trước, nên nó chờ cửa sổ ở khung cuối của
+    kịch bản (xem `shown`): với camera thật cửa sổ thấy gần như mọi khung, và những gì nó thấy lúc đang ghi (ví dụ
+    camera đã ngừng đưa hình quá 200 ms) được ghi vào live_alarms của clip.
     """
 
     def __init__(self, clock):
         self.clock, self.window, self.script, self.lose = clock, None, None, False
         self.position = self.idle = 0
         self.at_end, self.resume = threading.Event(), threading.Event()
+        self.unseen = False  # cửa sổ đã không lấy hình xem trước trong thời gian chờ: clip thử không còn đáng tin
+
+    def shown(self, recorder):
+        """Chờ cửa sổ biết clip đang ghi và lấy hết hình xem trước đang nằm trong hàng đợi (hàng đợi đầy thì luồng
+        ghi hình bỏ hình xem trước của khung mới)."""
+        deadline = time.monotonic() + 30
+        while not (self.window.recording and recorder.preview.empty()):
+            if recorder.stop_event.is_set():
+                return  # cửa sổ đang đóng: không còn ai lấy hình xem trước
+            if time.monotonic() > deadline:
+                self.unseen = True
+                return
+            time.sleep(0.001)
 
     def arm(self, pictures, stamps, lose=False):
         """Kịch bản của clip sắp ghi; khung đầu tiên tới sau lúc bấm BẮT ĐẦU GHI một chu kỳ khung."""
@@ -2010,6 +2219,10 @@ class WindowCamera:
         recorder, script = self.window.recorder, self.script
         if script is not None and recorder is not None and recorder.writer is not None:
             pictures, stamps = script
+            if self.position >= len(pictures) - 1:
+                # Ngay trước khung cuối: hàng đợi trống thì hình xem trước của khung cuối chắc chắn vào được. Ngay
+                # sau khung cuối: cửa sổ đã lấy hình đó, tức là đã thấy mọi số đo của clip lúc nó còn đang ghi.
+                self.shown(recorder)
             if self.position < len(pictures):
                 self.position += 1
                 self.clock.now = stamps[self.position - 1]
@@ -2048,9 +2261,9 @@ class RecorderWindowTests(ReplayCase):
         window_class = quay_video.RecorderWindow
         for target, name, value in (
             (quay_video.Recorder, "clock", self.clock),
-            # Hai báo động tính bằng giờ thật của máy; máy đang bận không được làm clip thử mang thêm dấu.
+            # Báo động "camera treo" tính bằng giờ thật của máy; máy đang bận không được làm clip thử mang thêm dấu.
+            # ("Camera chậm" thì nay tính bằng giờ của chính các khung, tức là đồng hồ ảo ở trên: không cần tắt.)
             (quay_video, "STALL_SECONDS", 600.0),
-            (quay_video, "SLOW_SECONDS", 600.0),
             (quay_video, "MIN_FREE_START", 0),
             (config, "SETTINGS_PATH", self.folder / "khong-co" / "settings.json"),
             (window_class, "warn", lambda window, title, text: self.boxes.append((title, text))),
@@ -2106,6 +2319,7 @@ class RecorderWindowTests(ReplayCase):
             self.camera.resume.set()
             self.pump(lambda: not window.recording and not window.waiting)
             window.recorder.wait_hashes(30)
+        self.assertFalse(self.camera.unseen)  # cửa sổ đã thấy khung cuối của clip lúc clip còn đang ghi
         sidecars = [Path(path) for path in window.clip_jsons]
         self.assertTrue(all(read_summary(path)["sha256"] for path in sidecars))
         return sidecars[0].stem, sidecars
@@ -2137,39 +2351,58 @@ class RecorderWindowTests(ReplayCase):
         window = self.window
         three = [(1, 0, "R"), (2, 8, "R"), (3, 16, "R")]
         stalled = [index * PERIOD + (0.5 if index >= 50 else 0.0) for index in range(60)]  # camera đứng nửa giây
+        # Camera ngừng đưa hình quá 200 ms: cửa sổ báo động ngay lúc đang ghi (dòng trạng thái "CAMERA ĐÃ NGỪNG 533 ms")
+        # và ghi câu này vào live_alarms của clip, bên cạnh cảnh báo "Mất khoảng … khung hình" của chính file.
+        stopped = "camera ngừng đưa hình 533 ms giữa hai khung: đã mất khung; kiểm tra Camo và cáp USB"
         # 1. Băng tải trống, sạch: không có gì để bấm.
         empty, parts = self.record("bang-tai-trong", 0, 40)
         self.assert_same_marks(parts, self.twin(empty, "bang-tai-trong", 0, 40))
         report = self.run_tool(parts[0])[2]
         self.assertEqual((report["items"], report["clip"]["flagged"], report["clip"]["frames"]), ([], False, 40))
-        # 2. Clip chín sạch: gõ số hạt nhặt lại rồi LƯU.
+        # 2. Clip chín sạch: gõ số hạt nhặt lại rồi LƯU. Người ghi gõ nhầm 2…
         counted, parts = self.record("chin", 4, 60, three)
+        window.count_out.setText("2")
+        window.save_count_out()
+        self.assert_same_marks(parts, self.twin(f"{counted}-nham", "chin", 4, 60, three, count_out=2))
+        self.assertEqual(self.run_tool(parts[0])[2]["score"]["expected_count"], 2)
+        #    … rồi bấm SỬA SỐ ĐÃ LƯU và gõ lại 3: số để chấm là số đã sửa, và clip mang dấu "số đã được sửa".
+        window.fix_saved_count()
+        self.assertEqual((window.count_pending, window.count_out.text()), (True, "2"))
         window.count_out.setText("3")
         window.save_count_out()
-        self.assert_same_marks(parts, self.twin(counted, "chin", 4, 60, three, count_out=3))
+        self.assert_same_marks(parts, self.twin(counted, "chin", 4, 60, three, count_out=3, corrected=True))
         code, printed, report = self.run_tool(parts[0])
         self.assertEqual((code, summary(report)), (0, [(30, 1, "R", 31), (38, 2, "R", 31), (46, 3, "R", 31)]))
         self.assertEqual((report["score"]["expected_count"], report["clip"]["count_in"], report["clip"]["count_out"]), (3, 4, 3))
+        self.assertEqual((report["clip"]["count_out_corrected"], "số đang dùng là số đã sửa" in printed), (True, True))
         self.assertEqual((report["clip"]["flagged"], report["clip"]["kept_flagged"], report["clip"]["app_settings"]),
                          (False, False, {"lanes": [], "trigger_fraction": 0.8, "direction": "down"}))
+        self.assertEqual((report["clip"]["belt_direction"], report["clip"]["remarks"]), ("top_to_bottom", []))
+        self.assertNotIn("CHÚ Ý", printed)
         # 3. Clip khô mất khung: cửa sổ báo CẦN SỬA. Người ghi chưa bấm gì: clip chưa được chạy.
         self.boxes.clear()
         kept, parts = self.record("kho", 2, 60, [(2, 0, "D"), (2, 12, "D")], stalled)
         self.assertIn("Clip cần sửa", [title for title, _ in self.boxes])
-        self.assert_same_marks(parts, self.twin(kept, "kho", 2, 60, [(2, 0, "D"), (2, 12, "D")], stalled, owner="left"))
+        self.assert_same_marks(parts, self.twin(kept, "kho", 2, 60, [(2, 0, "D"), (2, 12, "D")], stalled, owner="left",
+                                                live=[stopped]))
         self.assertIn("mang dấu CẦN SỬA", self.refusal(parts[0]))
+        self.assertIn(stopped, self.refusal(parts[0]))
         #    Gõ số rồi LƯU; hộp hỏi lại, người ghi chọn "Vẫn dùng, lưu số": clip được chạy và mang đủ lời cảnh báo.
         self.boxes.clear()
         window.count_out.setText("2")
         window.save_count_out()
         self.assertEqual(self.boxes, [("Clip cần sửa", "Vẫn dùng, lưu số")])
-        self.assert_same_marks(parts, self.twin(f"{kept}-b", "kho", 2, 60, [(2, 0, "D"), (2, 12, "D")], stalled, owner="keep"))
+        self.assert_same_marks(parts, self.twin(f"{kept}-b", "kho", 2, 60, [(2, 0, "D"), (2, 12, "D")], stalled, owner="keep",
+                                                live=[stopped]))
         code, printed, report = self.run_tool(parts[0])
         self.assertEqual((code, summary(report)), (0, [(30, 2, "D", 31), (42, 2, "D", 31)]))
-        self.assertEqual((report["clip"]["flagged"], report["clip"]["kept_flagged"], report["clip"]["live_alarms"]), (True, True, []))
+        self.assertEqual((report["clip"]["flagged"], report["clip"]["kept_flagged"], report["clip"]["live_alarms"]),
+                         (True, True, [stopped]))
         self.assertEqual(report["clip"]["warnings"], read_summary(parts[0])["warnings"])
         self.assertTrue(any("Mất khoảng" in note for note in report["clip"]["warnings"]))
+        self.assertNotIn("count_out_corrected", report["clip"])
         self.assertIn("vẫn chạy vì người ghi đã chọn 'Vẫn dùng, lưu số'", printed)
+        self.assertIn(f"SỰ CỐ lúc đang ghi: {stopped}", printed)
         # 4. Clip chưa chín mất khung: người ghi trả lời "Trở lại" rồi bấm KHÔNG ĐẾM ĐƯỢC. Chưa phải là "vẫn dùng".
         uncounted, parts = self.record("chua-chin", 3, 60, [(1, 0, "U"), (2, 8, "U"), (3, 16, "U")], stalled)
         self.proceed = False
@@ -2179,7 +2412,7 @@ class RecorderWindowTests(ReplayCase):
         window.skip_count_out()
         self.proceed = True
         self.assert_same_marks(parts, self.twin(uncounted, "chua-chin", 3, 60, [(1, 0, "U"), (2, 8, "U"), (3, 16, "U")],
-                                                stalled, owner="nocount"))
+                                                stalled, owner="nocount", live=[stopped]))
         self.assertIn("chưa chọn 'Vẫn dùng, lưu số'", self.refusal(parts[0]))
         # 5. Clip chín sạch nhưng thả nhầm nhóm: CLIP HỎNG – BỎ, kèm lý do.
         spoiled, parts = self.record("chin", 3, 60, three)

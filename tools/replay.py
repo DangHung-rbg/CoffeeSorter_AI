@@ -16,7 +16,7 @@ Tham số thêm:
   --mode realtime                     bỏ khung như app đang chạy thật, theo thời gian xử lý đo được trên máy này
   --mode realtime --process-ms 50     như trên nhưng coi mỗi khung tốn đúng 50 ms; kết quả lặp lại được
   --phase 1                           với every và realtime: bắt đầu từ khung thứ 1 thay vì khung 0 (xem dưới)
-  --use-clip-settings                 dùng vùng làn, vạch và chiều chạy đã lưu trong .json của clip
+  --use-clip-settings                 dùng vùng làn, vạch và chiều chạy của app lúc quay (app_settings trong .json của clip)
   --settings file.json                một file cấu hình kiểu data\settings.json, do người chạy chỉ rõ
   --set direction=down --set "lanes=[[[0,0],[0.5,0],[0.5,1],[0,1]]]"
   --set tracker=v1                    chạy bằng tracker cũ để so với tracker mặc định (v2); các tham số track_* của v2
@@ -41,7 +41,7 @@ Những clip sau không được chạy, đúng như quy tắc "khi làm dữ li
     và ghi lý do, vì đó là quyết định của người ghi, không phải lỗi của buổi quay;
   - status khác complete (chưa đóng xong);
   - clip có hạt mà phần cuối có ended_by khác stop (camera mất hình, camera treo, đóng cửa sổ, đầy ổ đĩa, không ghi
-    được vào ổ đĩa, hay một giá trị lạ): số hạt đã nhập không còn đúng với hình;
+    được vào ổ đĩa, camera đổi cỡ hình giữa clip, hay một giá trị lạ): số hạt đã nhập không còn đúng với hình;
   - clip có hạt mang dấu CẦN SỬA (flagged = true, hoặc warnings / live_alarms không rỗng) mà không có
     kept_flagged = true, tức là người ghi chưa chọn "Vẫn dùng, lưu số".
 Clip có dấu mà người ghi vẫn dùng (kept_flagged = true) thì được chạy; mọi dòng warnings và live_alarms được in ra và
@@ -50,6 +50,15 @@ clip đó trong flagged_clips) để người đọc tự quyết định có ti
 luôn đúng là 0 hạt, nên vẫn được chạy dù bị cắt hay có dấu, kèm các cảnh báo đó; thời gian của nó vẫn được tính vào
 --min-empty-seconds (clip trống mà ảnh đen hay hình đứng yên thì hãy bấm CLIP HỎNG – BỎ lúc ghi để nó không được tính).
 Clip của bản ghi hình cũ (không phần nào có khóa flagged) được chạy như trước: cảnh báo chỉ được in ra.
+Các dòng LƯU Ý của công cụ ghi hình (remarks trong .json, ví dụ "Ánh sáng nhấp nháy nhanh") không phải là dấu CẦN
+SỬA: clip chỉ có LƯU Ý được chạy như clip sạch, và các dòng đó của mọi phần được in ra ("LƯU Ý lúc quay") và ghi vào
+báo cáo (clip.remarks). Số hạt nhặt lại đã được người ghi sửa (SỬA SỐ ĐÃ LƯU) thì count_out là số đã sửa; báo cáo ghi
+thêm clip.count_out_corrected = true.
+Công cụ ghi hình luôn ghi hạt chạy từ trên xuống dưới và ghi điều đó vào belt_direction (top_to_bottom, tức
+direction = down), bất kể app lúc quay đang đặt hướng nào; app_settings.direction chỉ là cấu hình của app lúc đó. Báo
+cáo ghi clip.belt_direction, và khi cấu hình đang dùng có direction khác hướng của clip (ví dụ do --use-clip-settings
+lấy direction = up mà app đang đặt lúc quay) thì công cụ in một dòng CHÚ Ý: lần chạy vẫn diễn ra đúng với cấu hình
+người chạy đã chọn, nhưng số lệnh của nó không nói gì về model; thêm --set direction=down.
 
 Mỗi khung được đưa vào đường xử lý kèm giờ của nó trong clip (cột seconds của .csv, hoặc dấu thời gian của file video)
 và số thứ tự của nó, như app đưa giờ khung tới nơi và số thứ tự khung của camera: tracker v2 ghép hạt theo thời gian
@@ -94,9 +103,10 @@ Kết luận của buổi quay chỉ là ĐẠT khi mọi điều sau đều đo
     không tính vào các tỉ lệ này);
   - khi có --reference: không có lệnh thừa hay thiếu nào so với file tham chiếu, và clip có hạt nào cũng có file;
   - không clip nào bị từ chối. Clip bị từ chối gồm: thiếu .avi/.csv/.json, thiếu phần, chưa đóng xong, clip có hạt
-    bị cắt giữa chừng (camera mất hình, camera treo, đóng cửa sổ, đầy ổ đĩa, không ghi được vào ổ đĩa), clip có hạt
-    mang dấu CẦN SỬA mà người ghi chưa chọn "Vẫn dùng, lưu số", số hạt bằng 0, trùng nội dung với clip khác, tên
-    file và nhóm không khớp nhau về clip KIỂM TRA. Clip đã bị người ghi đánh dấu HỎNG không tính vào đây.
+    bị cắt giữa chừng (camera mất hình, camera treo, đóng cửa sổ, đầy ổ đĩa, không ghi được vào ổ đĩa, camera đổi
+    cỡ hình giữa clip), clip có hạt mang dấu CẦN SỬA mà người ghi chưa chọn "Vẫn dùng, lưu số", số hạt bằng 0, trùng
+    nội dung với clip khác, tên file và nhóm không khớp nhau về clip KIỂM TRA. Clip đã bị người ghi đánh dấu HỎNG
+    không tính vào đây.
 
 Báo cáo là file JSON mới trong thư mục --out (không có --out thì chỉ in ra màn hình); không ghi đè file đã có.
 Số khung trong báo cáo đếm từ 0 và liên tục qua các phần của clip; "bbox" tính theo pixel của ảnh app xử lý (đã thu
@@ -163,12 +173,19 @@ CUT_REASONS = {
     "window_closed": "cửa sổ bị đóng",
     "disk_full": "ổ đĩa gần đầy",
     "write_error": "không ghi được vào ổ đĩa",
+    "size_changed": "camera đổi cỡ hình giữa clip",
 }
+# Mọi giá trị ended_by mà công cụ ghi hình viết ra: "stop" (người ghi bấm DỪNG GHI: chỉ phần cuối của clip),
+# "rollover" (phần đã đầy và clip ghi tiếp sang phần sau: mọi phần trước phần cuối) và các lý do tự dừng ở trên.
+# tests/test_replay.py dò mã nguồn của quay_video.py và hỏng khi công cụ ghi hình có một giá trị không nằm ở đây.
+ENDED_BY = ("stop", "rollover", *CUT_REASONS)
+# Hướng hạt chạy trong hình mà công cụ ghi hình ghi vào belt_direction -> giá trị direction của app cho hướng đó.
+BELT_DIRECTIONS = {"top_to_bottom": "down"}
 # Những thông tin của clip (trong .json của công cụ ghi hình) được chép vào báo cáo.
-CLIP_FACTS = ("session", "group_label", "count_in", "count_out", "count_out_note", "note", "width", "height",
-              "fps_measured", "estimated_missing_frames", "leading_gap_ms", "trailing_gap_ms", "black_border",
-              "black_border_share", "ended_by", "flagged", "kept_flagged", "warnings", "live_alarms",
-              "empty_belt_clip", "app_settings")
+CLIP_FACTS = ("session", "group_label", "count_in", "count_out", "count_out_note", "count_out_corrected", "note",
+              "width", "height", "fps_measured", "estimated_missing_frames", "leading_gap_ms", "trailing_gap_ms",
+              "black_border", "black_border_share", "ended_by", "flagged", "kept_flagged", "warnings", "live_alarms",
+              "remarks", "empty_belt_clip", "belt_direction", "app_settings")
 ITEM_KEYS = ("lane", "route", "color", "confidence", "probabilities", "observations", "track_id", "predicted")
 THRESHOLD_KEYS = ("max_empty_items", "min_empty_seconds", "max_count_error", "min_correct", "min_correct_group",
                   "max_uncertain")
@@ -487,11 +504,13 @@ def open_recorder_clip(sidecar, sealed_test):
     fruit = base_group(group) != EMPTY_GROUP
     # Những gì là của cả clip nằm rải trong các phần: cảnh báo của từng file, sự cố cửa sổ ghi hình thấy lúc đang
     # ghi (live_alarms), dấu CẦN SỬA (flagged) và quyết định "Vẫn dùng, lưu số" của người ghi (kept_flagged).
-    warnings, alarms = [], []
+    # Các dòng LƯU Ý (remarks) cũng được gom như vậy, nhưng chúng không phải là dấu: không làm clip bị từ chối.
+    warnings, alarms, remarks = [], [], []
     for _, info in parts:
-        for key, found in (("warnings", warnings), ("live_alarms", alarms)):
+        for key, found in (("warnings", warnings), ("live_alarms", alarms), ("remarks", remarks)):
             notes = info.get(key)
             found.extend(note for note in (notes if isinstance(notes, list) else []) if note not in found)
+    remarked = any("remarks" in info for _, info in parts)  # bản ghi hình trước đó không ghi khóa này
     # Bản ghi hình cũ không có khóa "flagged" và cũng không có cách nào để người ghi nói "vẫn dùng".
     marked = any("flagged" in info for _, info in parts)
     flagged = bool(warnings or alarms) or any(bool(info.get("flagged")) for _, info in parts)
@@ -504,7 +523,9 @@ def open_recorder_clip(sidecar, sealed_test):
             raise ClipError(f"{name}: số hạt ghi trong .json là 0; clip có hạt phải có ít nhất 1 hạt để chấm.")
         if ended != "stop":
             # Băng tải trống bị cắt sớm vẫn đúng là 0 hạt; clip có hạt bị cắt thì số đã đếm không còn khớp với hình.
-            reason = f"{ended!r}" + (f", {CUT_REASONS[ended]}" if ended in CUT_REASONS else "")
+            # Giá trị trong file bị sửa tay có thể không phải là chữ (một danh sách, một số): vẫn là lời từ chối.
+            known = CUT_REASONS.get(ended) if isinstance(ended, str) else None
+            reason = f"{ended!r}" + (f", {known}" if known else "")
             raise ClipError(
                 f"Clip {name} bị cắt giữa chừng (kết thúc vì {reason}; không phải do bấm dừng); số hạt đã nhập "
                 "không còn đúng với phần hình đã ghi. Hãy quay lại nhóm này."
@@ -580,6 +601,8 @@ def open_recorder_clip(sidecar, sealed_test):
         info["trailing_gap_ms"] = last["trailing_gap_ms"]
     if marked:
         info.update(flagged=flagged, kept_flagged=kept, live_alarms=alarms)
+    if remarked:
+        info["remarks"] = remarks
     join = None if len(files) < 2 else "seconds_offset" if stamped else "median_period"
     return Clip(name, "recorder", files, times, "csv", info, group, count, join)
 
@@ -1215,8 +1238,18 @@ def print_clip(report):
         print(f"  CẢNH BÁO lúc quay: {note}")
     for note in clip.get("live_alarms") or []:
         print(f"  SỰ CỐ lúc đang ghi: {note}")
+    for note in clip.get("remarks") or []:
+        print(f"  LƯU Ý lúc quay: {note}")
     if clip.get("count_out_note"):
         print(f"  Ghi chú của người ghi về số hạt nhặt lại: {clip['count_out_note']}")
+    if clip.get("count_out_corrected") is True and clip.get("count_out") is not None:
+        print("  Số hạt nhặt lại đã được người ghi sửa sau khi lưu (count_out_corrected); số đang dùng là số đã sửa.")
+    stated = clip.get("belt_direction")
+    travel = BELT_DIRECTIONS.get(stated) if isinstance(stated, str) else None
+    if travel and report["settings"]["direction"] != travel:
+        print(f"  CHÚ Ý: công cụ ghi hình ghi clip này với belt_direction = {stated} (direction = {travel}), nhưng cấu "
+              f"hình đang dùng có direction = {report['settings']['direction']}: số lệnh của lần chạy này không nói "
+              f"gì về model. Thêm --set direction={travel}.")
     print(f"Khung {frames['first']}–{frames['last']}: đọc {frames['read']}, xử lý {frames['processed']}, "
           f"bỏ {frames['skipped']}.")
     rate = "-" if timing["processed_fps"] is None else f"{timing['processed_fps']:.1f}"

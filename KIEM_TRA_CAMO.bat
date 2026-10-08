@@ -6,5 +6,13 @@ if not exist ".venv\Scripts\python.exe" (
     pause
     exit /b 1
 )
-".venv\Scripts\python.exe" "kiem_tra_camo.py"
+set "PY=.venv\Scripts\python.exe"
+"%PY%" -c "import sys" >nul 2>nul
+if errorlevel 1 (
+    rem Windows (Smart App Control) co the chan python.exe trong .venv. Khi do chay bang Python goc;
+    rem thu vien van lay tu .venv nen app chay y nhu cu.
+    set "PY=%APPDATA%\uv\python\cpython-3.11-windows-x86_64-none\python.exe"
+    set "PYTHONPATH=%~dp0.venv\Lib\site-packages"
+)
+"%PY%" "kiem_tra_camo.py"
 if errorlevel 1 pause

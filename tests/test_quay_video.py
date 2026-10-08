@@ -53,6 +53,13 @@ def flat_grey(index, size=PORTRAIT):
     return np.full((size[1], size[0], 3), 100 + index % 8, np.uint8)
 
 
+def lit(level, index, size=PORTRAIT):
+    """Hình phẳng có độ sáng `level`; một điểm ảnh đổi theo số thứ tự để hai khung liền nhau không bao giờ giống hệt."""
+    frame = np.full((size[1], size[0], 3), level, np.uint8)
+    frame[0, 0] = (index % 251, (index // 251) % 251, 7)
+    return frame
+
+
 def textured_frame(index, size=(1280, 720)):
     rng = np.random.default_rng(index)
     noise = rng.integers(0, 255, (size[1] // 4, size[0] // 4, 3), dtype=np.uint8)
@@ -74,8 +81,9 @@ class FakeCapture:
     cho từng khung. gates: tới các khung này read() đứng chờ như camera treo, cho tới khi test gọi release()."""
 
     def __init__(self, *args, frames=10**6, delay=0.002, opened=True, maker=belt_frame, size=PORTRAIT, frozen=None,
-                 gates=(), clock=None, period=1 / 30, periods=None, hold_release=False):
+                 gates=(), clock=None, period=1 / 30, periods=None, hold_release=False, reported=30.0):
         self.args, self.limit, self.delay, self.opened, self.maker, self.size = args, frames, delay, opened, maker, size
+        self.reported = reported  # tốc độ khung camera tự khai (CAP_PROP_FPS); tốc độ thật là 1 / period
         self.frozen, self.clock, self.period, self.periods = frozen, clock, period, periods or {}
         self.gates = {index: (threading.Event(), threading.Event()) for index in gates}
         self.release_hold = threading.Event() if hold_release else None  # đóng thiết bị rất chậm
@@ -100,15 +108,15 @@ class FakeCapture:
         return self.opened
 
     def get(self, prop):
-        return {cv2.CAP_PROP_FPS: 30.0, cv2.CAP_PROP_FOURCC: float(cv2.VideoWriter_fourcc(*"NV12"))}.get(prop, 0.0)
+        return {cv2.CAP_PROP_FPS: self.reported, cv2.CAP_PROP_FOURCC: float(cv2.VideoWriter_fourcc(*"NV12"))}.get(prop, 0.0)
 
     def read(self):
-        if self.index >= self.limit:
-            return False, None
-        if self.index in self.gates:
+        if self.index in self.gates:  # trước cả lúc mất hình: camera có thể đứng một lúc rồi mới báo mất
             blocked, gate = self.gates[self.index]
             blocked.set()
             gate.wait(30)
+        if self.index >= self.limit:
+            return False, None
         if self.delay:
             time.sleep(self.delay)
         if self.clock is not None:
@@ -224,6 +232,10 @@ class NamingTests(unittest.TestCase):
             self.assertIn(field, summary)
         for field in ("leading_gap_ms", "trailing_gap_ms", "expected_fps", "flagged"):  # thêm sau; README có nói tới
             self.assertIn(field, summary)
+        for field in ("camera_fps_measured", "expected_fps_source", "slow_seconds", "slow_fps", "brightness_drift",
+                      "brightness_ripple", "warning_kinds", "remarks"):  # thêm ở lần sửa thứ ba; README có nói tới
+            self.assertIn(field, summary)
+        self.assertEqual((summary["warning_kinds"], summary["remarks"]), (["short"], []))
         recorder = Recorder("fake", None, None)
         self.assertEqual((recorder.source, recorder.part_bytes), ("fake", quay_video.PART_BYTES))
         self.assertIs(Recorder.clock, time.perf_counter)  # mặc định là đồng hồ thật của máy
@@ -324,6 +336,16 @@ class SummaryTests(unittest.TestCase):
             self.assertEqual(quay_video.error_text(exc), "file .json bị hỏng, không đọc được")
         self.assertEqual(quay_video.error_text(RuntimeError("Không tạo được file video: x.avi")), "Không tạo được file video: x.avi")
         self.assertNotIn("rat\\dai", quay_video.error_text(OSError(28, "No space left on device", "D:\\a\\rat\\dai\\x")))
+        # Các lỗi khác của Windows cũng không tới người dùng bằng tiếng Anh.
+        exists = FileExistsError(17, "Cannot create a file when that file already exists", "D:\\a\\x", 183)
+        self.assertEqual(quay_video.error_text(exists), "đã có một file trùng tên ở đường dẫn này (không phải thư mục)")
+        self.assertEqual(quay_video.error_text(OSError(28, "No space left on device", "D:\\x")), "ổ đĩa đã đầy")
+        self.assertEqual(quay_video.error_text(OSError(22, "There is not enough space on the disk", "D:\\x", 112)), "ổ đĩa đã đầy")
+        self.assertEqual(quay_video.error_text(OSError(13, "The device is not ready", "E:\\", 21)), "ổ đĩa chưa sẵn sàng")
+        self.assertEqual(quay_video.error_text(OSError(5, "Input/output error", "D:\\x")), "lỗi hệ thống (mã 5)")
+        self.assertEqual(quay_video.error_text(OSError(22, "The parameter is incorrect", "D:\\x", 87)), "lỗi hệ thống (mã 87)")
+        self.assertEqual(quay_video.error_text(FileExistsError("Đã có file, không ghi đè: x.avi")), "Đã có file, không ghi đè: x.avi")
+        self.assertEqual(quay_video.error_text(OSError("không nén được ảnh")), "không nén được ảnh")
 
     def test_a_refused_json_write_is_retried_and_leaves_no_temp_file(self):
         real_save, calls = quay_video.save_summary, []
@@ -388,6 +410,47 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(quay_video.session_size(folder), (240, 320, "bang-tai-trong_2.avi"))
         self.assertEqual(quay_video.usable_empty_clip(folder, PORTRAIT), "bang-tai-trong_4.avi")
         self.assertEqual(quay_video.usable_empty_clip(folder, (480, 640)), "bang-tai-trong_9.avi")  # đúng cỡ hình camera
+
+
+    def test_files_of_a_session_folder_are_read_once_and_again_only_after_they_change(self):
+        folder = Path(self.folder.name)
+        path = self.clip(40)
+        real_read, reads = quay_video.read_summary, []
+
+        def counted(target):
+            reads.append(Path(target).name)
+            return real_read(target)
+
+        with patch.object(quay_video, "read_summary", counted):
+            for _ in range(3):  # ba lượt, như lúc bấm BẮT ĐẦU GHI trước đây
+                self.assertEqual(quay_video.unfinished_clips(folder), [])
+                self.assertEqual(quay_video.uncounted_clips(folder), ["chin_x.avi"])
+                self.assertEqual(quay_video.session_size(folder), (240, 320, "chin_x.avi"))
+                self.assertIsNone(quay_video.usable_empty_clip(folder, PORTRAIT))
+            self.assertEqual(reads, ["chin_x.json"])  # trước đây: mười hai lần đọc
+            # Chính chương trình ghi thêm vào file (số hạt nhặt lại): lần hỏi sau phải thấy nội dung mới.
+            quay_video.update_summary(path, count_out=7, count_out_note="")
+            seen = len(reads)
+            self.assertEqual(quay_video.uncounted_clips(folder), [])
+            self.assertEqual(len(reads), seen + 1)
+            # Ổ đĩa có dấu giờ thô (exFAT: 2 giây): file do chính chương trình ghi lại, cùng cỡ và cùng giờ sửa, vẫn
+            # phải được đọc lại chứ không lấy bản đã nhớ.
+            quay_video.update_summary(path, count_out_note="a")
+            self.assertEqual([found["count_out_note"] for _, found in quay_video.folder_summaries(folder)], ["a"])
+            mark = path.stat()
+            quay_video.update_summary(path, count_out_note="b")
+            os.utime(path, ns=(mark.st_atime_ns, mark.st_mtime_ns))
+            self.assertEqual((path.stat().st_size, path.stat().st_mtime_ns), (mark.st_size, mark.st_mtime_ns))
+            self.assertEqual([found["count_out_note"] for _, found in quay_video.folder_summaries(folder)], ["b"])
+            # Chương trình khác sửa file (cỡ file đổi): cũng được đọc lại. File hỏng thì báo là clip chưa đóng.
+            path.write_text(json.dumps({"status": "recording", "group": "chin"}), encoding="utf-8")
+            self.assertEqual(quay_video.unfinished_clips(folder), ["chin_x.avi"])
+            path.write_text("{", encoding="utf-8")
+            self.assertEqual(quay_video.unfinished_clips(folder), ["chin_x.json"])
+            self.assertEqual(quay_video.uncounted_clips(folder), [])
+            path.unlink()
+            self.assertEqual((quay_video.unfinished_clips(folder), quay_video.session_size(folder)), ([], None))
+        self.assertEqual(quay_video.unfinished_clips(folder / "khong-co"), [])  # thư mục chưa có thì không lỗi
 
 
 class ClipWriterTests(unittest.TestCase):
@@ -761,6 +824,147 @@ class ClipWriterTests(unittest.TestCase):
                          ["Clip bị cắt giữa chừng (ổ đĩa gần đầy); hãy ghi lại clip băng tải trống này từ đầu."])
         self.assertIn("ĐÓNG CAMERA", warnings_for(dict(base, backend="DirectShow"))[0])
         self.assertIn("thêm đèn", warnings_for(dict(base, brightness_mean=40.0, brightness_min=39.0, brightness_max=41.0))[0])
+
+
+    def light_clip(self, name, levels):
+        writer = ClipWriter(self.stem(name), PORTRAIT, INFO)
+        for i, level in enumerate(levels):
+            writer.write(lit(int(round(level)), i), 20.0 + i / 30)
+        return writer.close("stop")
+
+    def test_a_fast_ripple_of_the_light_is_a_remark_and_not_a_reason_to_record_again(self):
+        # Đèn của người dùng: độ sáng cả hình gợn khoảng 1 Hz, sáng nhất – tối nhất cách nhau 14 (quy tắc cũ báo từ 12),
+        # suốt 40 giây. Khóa phơi sáng không sửa được nó, và hình vẫn dùng được.
+        for name, hertz, drift, ripple in (("1hz", 1.02, (0, 3), (12.5, 15.5)), ("cham", 0.5, (7, 10.5), (3, 8))):
+            clip = self.light_clip(f"chin_gon-{name}", [120 + 7 * np.sin(2 * np.pi * hertz * i / 30) for i in range(1200)])
+            span = clip["brightness_max"] - clip["brightness_min"]
+            self.assertAlmostEqual(span, 14, delta=0.5)
+            self.assertTrue(drift[0] <= clip["brightness_drift"] <= drift[1], clip["brightness_drift"])  # trung bình từng giây
+            self.assertTrue(ripple[0] <= clip["brightness_ripple"] <= ripple[1], clip["brightness_ripple"])
+            self.assertEqual((clip["warnings"], clip["warning_kinds"], clip["flagged"]), ([], [], False))
+            self.assertEqual(clip["remarks"], [
+                f"Ánh sáng nhấp nháy nhanh (độ sáng dao động khoảng {100 * span / clip['brightness_mean']:.0f} %): thường do "
+                "đèn; thử đổi tốc độ màn trập trong Camo hoặc dùng đèn khác. Clip vẫn dùng được."])
+            self.assertIn("khoảng 12 %", clip["remarks"][0])
+
+    def test_a_slow_change_of_the_light_is_still_a_warning(self):
+        text = "Độ sáng thay đổi nhiều trong clip; phơi sáng chưa được khóa hoặc đèn thay đổi."
+        ramp = self.light_clip("chin_troi", [110 + 15 * i / 599 for i in range(600)])  # sáng dần 15 đơn vị trong 20 giây
+        self.assertAlmostEqual(ramp["brightness_drift"], 14.25, delta=0.6)
+        self.assertEqual((ramp["warnings"], ramp["warning_kinds"], ramp["remarks"], ramp["flagged"]), ([text], ["light"], [], True))
+        step = self.light_clip("chin_bac", [110 if i < 300 else 124 for i in range(600)])  # phơi sáng nhảy một bậc giữa clip
+        self.assertEqual((step["warnings"], step["remarks"]), ([text], []))
+        both = self.light_clip("chin_ca-hai", [110 + 15 * i / 1199 + 5 * np.sin(2 * np.pi * i / 30) for i in range(1200)])
+        self.assertEqual((both["warnings"], both["remarks"]), ([text], []))  # vừa trôi vừa gợn: cảnh báo, không thêm lưu ý
+        steady = self.light_clip("chin_deu", [110 + 6 * (i % 2) for i in range(600)])
+        self.assertEqual((steady["warnings"], steady["remarks"]), ([], []))
+        self.assertEqual(quay_video.brightness_drift([], 30), (0.0, 0.0))
+        self.assertEqual(quay_video.brightness_drift([100.0], 30), (0.0, 0.0))
+        self.assertEqual(quay_video.brightness_drift([100.0, 120.0], 30), (0.0, 0.0))  # ngắn hơn một giây: không đo được trôi
+        # .json của bản trước không có brightness_drift: với nó quy tắc cũ (sáng nhất – tối nhất) vẫn áp dụng.
+        base = {"frames": 100, "stored_frames": 100, "ended_by": "stop", "fps_measured": 30.0, "brightness_mean": 90.0,
+                "brightness_min": 80.0, "brightness_max": 95.0, "clipped_share_max": 0.0, "width": 240, "height": 320}
+        self.assertEqual(warnings_for(base), [text])
+        self.assertEqual(warnings_for(dict(base, brightness_drift=3.0, brightness_ripple=14.0)), [])
+        self.assertEqual(len(quay_video.remarks_for(dict(base, brightness_drift=3.0, brightness_ripple=14.0))), 1)
+        self.assertEqual(quay_video.remarks_for(dict(base, brightness_min=1.0, brightness_drift=3.0)), [])  # hình tắt: chuyện khác
+
+    def rate_clip(self, name, gap, frames, **info):
+        writer = ClipWriter(self.stem(name), PORTRAIT, dict(INFO, **info))
+        stamp = 10.0
+        for i in range(frames):
+            writer.write(belt_frame(i), stamp)
+            stamp += gap(i)
+        return writer.close("stop")
+
+    def test_the_cameras_own_steady_rate_is_not_frame_loss_whatever_it_reports(self):
+        # Camo qua Media Foundation khai báo 30 nhưng đưa đều 29,4–29,5 khung/giây; lúc xem trước công cụ đo được 29,45.
+        steady = self.rate_clip("chin_2945", lambda i: 1 / 29.45, 1178, camera_fps_reported=30.0, camera_fps_measured=29.45)
+        self.assertEqual((steady["expected_fps"], steady["expected_fps_source"], steady["camera_fps_measured"]),
+                         (29.45, "measured", 29.45))
+        self.assertEqual((steady["estimated_missing_frames"], steady["slow_seconds"], steady["slow_fps"]), (0, 0.0, None))
+        self.assertEqual((steady["warnings"], steady["flagged"]), ([], False))
+        # Cùng tốc độ trung bình theo kiểu "30 khung/giây, cứ 54 khung thì rớt một": vẫn là mức bình thường của camera.
+        skipping = self.rate_clip("chin_rot", lambda i: (2 if i % 54 == 53 else 1) / 30, 1178,
+                                  camera_fps_reported=30.0, camera_fps_measured=29.45)
+        self.assertAlmostEqual(skipping["fps_measured"], 29.45, delta=0.05)
+        self.assertEqual((skipping["estimated_missing_frames"], skipping["warnings"], skipping["flagged"]), (0, [], False))
+        # Clip bắt đầu trước khi đo xong: mức so là số camera khai báo. 29,45 so với 30 vẫn không phải "camera chậm";
+        # số khung thiếu so với 30 chỉ là một con số trong .json, không phải cảnh báo.
+        early = self.rate_clip("chin_som", lambda i: 1 / 29.45, 1178, camera_fps_reported=30.0)
+        self.assertEqual((early["expected_fps"], early["expected_fps_source"], early["camera_fps_measured"]),
+                         (30.0, "reported", None))
+        self.assertAlmostEqual(early["estimated_missing_frames"], 22, delta=2)
+        self.assertEqual((early["warnings"], early["flagged"]), ([], False))
+        # Camera khai 60 nhưng thật ra đưa 30 (đo lúc xem trước): không phải mất nửa số khung.
+        doubled = self.rate_clip("chin_khai60", lambda i: 1 / 30, 300, camera_fps_reported=60.0, camera_fps_measured=30.0)
+        self.assertEqual((doubled["expected_fps"], doubled["expected_fps_source"], doubled["warnings"]), (30.0, "measured", []))
+
+    def test_normal_rate_is_what_the_camera_delivers_during_preview_when_that_is_plausible(self):
+        normal = quay_video.normal_rate
+        self.assertEqual(normal(30.0, 29.45), (29.45, "measured"))  # Media Foundation
+        self.assertEqual(normal(30.0, 30.45), (30.0, "measured"))  # DirectShow: không lấy mức cao hơn số khai báo
+        self.assertEqual(normal(30.0, 28.6), (28.6, "measured"))
+        self.assertEqual(normal(30.0, 28.4), (30.0, "reported"))  # thấp hơn 5 %: đó là camera đang chậm, không phải mức bình thường
+        self.assertEqual(normal(30.0, 10.0), (30.0, "reported"))
+        self.assertEqual(normal(60.0, 30.0), (30.0, "measured"))  # khai 60, thật ra đưa 30 như app vẫn nhận
+        self.assertEqual(normal(60.0, 59.2), (59.2, "measured"))
+        self.assertEqual(normal(60.0, 45.0), (60.0, "reported"))
+        self.assertEqual(normal(25.0, 25.0), (25.0, "measured"))
+        self.assertEqual(normal(None, 29.45), (29.45, "measured"))
+        self.assertEqual(normal(0.0, 22.0), (30.0, "nominal"))
+        self.assertEqual(normal(30.0), (30.0, "reported"))
+        self.assertEqual(normal(1000.0), (30.0, "nominal"))
+        self.assertEqual((quay_video.expected_rate(25.0), quay_video.expected_rate(None)), (25.0, 30.0))
+        measured = quay_video.measured_rate
+        self.assertIsNone(measured([1 / 30] * 29))  # chưa đủ một đoạn
+        self.assertAlmostEqual(measured([0.034] * 150), 1 / 0.034, places=6)
+        skipping = [(2 if i % 54 == 53 else 1) / 30 for i in range(150)]
+        self.assertAlmostEqual(measured(skipping), 150 / sum(skipping), places=6)  # trung bình, gồm cả những lần rớt đều
+        self.assertLess(measured(skipping), 29.7)  # không phải 30 của chu kỳ hay gặp nhất
+        stalled = [0.034] * 150
+        stalled[40] = 0.5  # camera khựng nửa giây đúng lúc đang đo ...
+        stalled[70:100] = [0.017] * 30  # ... rồi dồn khung
+        self.assertAlmostEqual(measured(stalled), 1 / 0.034, places=6)
+
+    def test_camera_slow_means_slow_for_more_than_two_seconds_on_end_as_on_screen(self):
+        def spell(seconds):  # camera 30 khung/giây chạy 22 khung/giây trong `seconds` giây ở giữa clip
+            return lambda i: 1 / 22 if 200 <= i < 200 + round(seconds * 22) else 1 / 30
+
+        self.assertEqual(quay_video.SLOW_SECONDS, 2.0)
+        short = self.rate_clip("chin_cham-ngan", spell(1.0), 600, camera_fps_reported=30.0)
+        self.assertTrue(0.5 < short["slow_seconds"] < 2.0)
+        self.assertAlmostEqual(short["estimated_missing_frames"], 8, delta=1)  # con số vẫn có ...
+        self.assertEqual((short["warnings"], short["flagged"]), ([], False))  # ... nhưng không đánh dấu clip
+        long = self.rate_clip("chin_cham-dai", spell(4.0), 600, camera_fps_reported=30.0)
+        self.assertAlmostEqual(long["slow_seconds"], 4.6, delta=0.3)
+        self.assertEqual((long["slow_fps"], long["warning_kinds"], long["flagged"]), (22.0, ["frames", "slow"], True))
+        self.assertAlmostEqual(long["estimated_missing_frames"], 32, delta=1)
+        self.assertIn("Camera chỉ đưa 22.0 khung/giây (bình thường khoảng 30) suốt 5 giây liền; đóng bớt", long["warnings"][1])
+        # Vài khung rớt lẻ tẻ (mỗi giây một khoảng trống 100 ms) không phải là "chậm liên tục" và không có khoảng nào quá 200 ms.
+        hiccups = self.rate_clip("chin_le-te", lambda i: 0.1 if i % 60 == 30 else 1 / 30, 600, camera_fps_reported=30.0)
+        self.assertEqual((hiccups["warnings"], hiccups["flagged"]), ([], False))
+        self.assertGreater(hiccups["estimated_missing_frames"], 15)
+        watch = quay_video.RateWatch(30.0)
+        for _ in range(100):
+            watch.add(1 / 30)
+        self.assertEqual((watch.slow_for, watch.longest, watch.longest_fps), (0.0, 0.0, None))
+        self.assertAlmostEqual(watch.rate, 30.0, places=6)
+        # Chưa đủ một giây khung thì phần còn thiếu được tính như camera chạy đúng tốc độ bình thường: một khung tới
+        # trễ ngay đầu clip không biến thành "10 khung/giây".
+        first = quay_video.RateWatch(30.0)
+        first.add(0.1)
+        self.assertAlmostEqual(first.rate, 30 / (0.1 + 29 / 30), places=6)
+        self.assertFalse(quay_video.camera_slow(2.0) or quay_video.camera_slow(0.0) or quay_video.camera_slow(None))
+        self.assertTrue(quay_video.camera_slow(2.01))
+
+    def test_missing_frames_are_counted_against_the_cameras_normal_rate_not_against_thirty(self):
+        # Camera 60 khung/giây thật; 3 giây giữa clip chỉ còn 40: mất 60 khung. So với 30 thì không thấy gì.
+        fast = self.rate_clip("chin_60hz", lambda i: 1 / 40 if 300 <= i < 420 else 1 / 60, 900, camera_fps_reported=60.0)
+        self.assertEqual(fast["expected_fps"], 60.0)
+        self.assertAlmostEqual(fast["estimated_missing_frames"], 60, delta=2)
+        self.assertEqual((fast["slow_fps"], fast["warning_kinds"]), (40.0, ["frames", "slow"]))
+        self.assertIn("Mất khoảng", fast["warnings"][0])
 
 
 class RecorderTests(unittest.TestCase):
@@ -1259,6 +1463,173 @@ class RecorderTests(unittest.TestCase):
         self.assertEqual([e[0] for e in collect(recorder, "closed")], ["error", "closed"])
 
 
+    def test_the_normal_rate_is_measured_during_the_first_seconds_of_preview(self):
+        # Camera khai báo 30, đưa đều 29,45; trong lúc đo có một lần khựng nửa giây (không được làm sai mức bình thường).
+        recorder = self.make(period=1 / 29.45, periods={70: 0.5}, gates=(3,))
+        recorder.start()
+        collect(recorder, "opened")
+        self.assertTrue(self.camera().wait_blocked(3))
+        self.assertEqual((recorder.expected_fps, recorder.rate_source, recorder.rate_final), (30.0, "reported", False))
+        self.camera().release_gate()
+        deadline = time.monotonic() + 10
+        while not recorder.rate_final and time.monotonic() < deadline:
+            time.sleep(0.005)
+        self.assertEqual((recorder.facts["camera_fps_measured"], recorder.expected_fps, recorder.rate_source),
+                         (29.45, 29.45, "measured"))
+        # Đo trong khoảng 5,5 giây xem trước đầu tiên (bỏ 15 khung đầu, rồi 5 đoạn 30 khung), sau đó không đo lại.
+        self.assertEqual((quay_video.RATE_SKIP, len(recorder.rate_gaps)), (15, 150))
+        recorder.start_clip(self.stem, INFO)
+        collect(recorder, "started")
+        summary, _ = self.record_from_gate(recorder, self.camera().index, frames=300)
+        self.assertEqual((summary["camera_fps_reported"], summary["camera_fps_measured"]), (30.0, 29.45))
+        self.assertEqual((summary["expected_fps"], summary["expected_fps_source"], summary["fps_measured"]),
+                         (29.45, "measured", 29.45))
+        self.assertEqual((summary["estimated_missing_frames"], summary["slow_seconds"], summary["warnings"]), (0, 0.0, []))
+
+    def test_a_clip_started_before_the_rate_is_known_uses_what_has_been_measured_so_far(self):
+        # Số đo tạm đầu tiên có sau 15 khung bỏ qua và một đoạn 30 khung (quanh khung 47), rồi cứ 30 khung một lần.
+        recorder = self.make(period=1 / 29.45, gates=(3, 41, 80, 104))
+        recorder.start()
+        self.assertTrue(self.camera().wait_blocked(3))
+        recorder.start_clip(f"{self.stem}-a", INFO)  # ngay sau khi mở camera: chưa đo được gì
+        self.camera().release_gate(3)
+        collect(recorder, "started")
+        self.assertTrue(self.camera().wait_blocked(41))
+        recorder.stop_clip()  # clip A dừng trước khi đo được đoạn nào: mức so vẫn là số camera khai báo
+        recorder.start_clip(f"{self.stem}-b", INFO)  # clip B cũng bắt đầu khi chưa có số đo ...
+        self.camera().release_gate(41)
+        first = collect(recorder, "saved")[-1][1]
+        self.assertEqual((first["camera_fps_measured"], first["expected_fps"], first["expected_fps_source"]),
+                         (None, 30.0, "reported"))
+        self.assertEqual((first["frames"], first["warnings"]), (37, []))  # 29,45 so với 30 vẫn không phải là chậm
+        collect(recorder, "started")
+        self.assertTrue(self.camera().wait_blocked(80))
+        recorder.stop_clip()
+        recorder.start_clip(f"{self.stem}-c", INFO)  # clip C bắt đầu khi đã đo được hai đoạn (chưa chốt)
+        self.camera().release_gate(80)
+        second = collect(recorder, "saved")[-1][1]  # ... nhưng số đo tới trong lúc nó đang ghi (khung 46) và được dùng ngay
+        self.assertEqual((second["camera_fps_measured"], second["expected_fps"], second["expected_fps_source"]),
+                         (29.45, 29.45, "measured"))
+        self.assertEqual((second["frames"], second["estimated_missing_frames"], second["warnings"]), (38, 0, []))
+        collect(recorder, "started")
+        self.assertTrue(self.camera().wait_blocked(104))
+        self.assertFalse(recorder.rate_final)
+        recorder.stop_clip()
+        self.camera().release_gate(104)
+        third = collect(recorder, "saved")[-1][1]
+        self.assertEqual((third["frames"], third["camera_fps_measured"], third["expected_fps"], third["expected_fps_source"]),
+                         (23, 29.45, 29.45, "measured"))
+
+    def test_a_clip_started_right_after_opening_is_not_judged_by_a_wrong_reported_rate(self):
+        # Camera khai 60 khung/giây nhưng đưa 30, và clip bắt đầu ngay sau khi mở camera. Trước đây: báo động sau hơn
+        # một giây và "mất 179 trên 180 khung". Số đo tạm có sau 1,5 giây, trước khi tiêu chí 2 giây kịp báo.
+        recorder = self.make(reported=60.0, gates=(3,))
+        recorder.start()
+        self.assertTrue(self.camera().wait_blocked(3))
+        recorder.start_clip(self.stem, INFO)
+        self.camera().release_gate(3)
+        collect(recorder, "started")
+        seen, deadline = [], time.monotonic() + 10
+        while self.camera().index < 200 and time.monotonic() < deadline:
+            try:
+                seen.append(recorder.preview.get(timeout=0.05)[6])
+            except queue.Empty:
+                pass
+        recorder.stop_clip()
+        summary = collect(recorder, "saved")[-1][1]
+        self.assertEqual((summary["camera_fps_reported"], summary["camera_fps_measured"], summary["expected_fps"],
+                          summary["expected_fps_source"]), (60.0, 30.0, 30.0, "measured"))
+        self.assertEqual((summary["estimated_missing_frames"], summary["slow_seconds"], summary["warnings"]), (0, 0.0, []))
+        self.assertGreater(len(seen), 20)
+        self.assertFalse(any(quay_video.camera_slow(live["slow_for"]) or quay_video.camera_slow(live["slow_seconds"])
+                             for live in seen))  # và trong lúc ghi không lúc nào báo động
+
+    def test_a_camera_that_pauses_before_it_fails_or_is_closed_has_its_lost_tail_measured(self):
+        recorder = self.make(frames=60, gates=(60,))  # camera đứng một giây rồi mới báo mất hình
+        recorder.start_clip(self.stem, INFO)
+        recorder.start()
+        self.assertTrue(self.camera().wait_blocked(60))
+        self.clock.now += 1.0
+        self.camera().release_gate()
+        summary = collect(recorder, "saved")[-1][1]
+        self.assertEqual((summary["ended_by"], summary["frames"]), ("camera_error", 59))
+        self.assertAlmostEqual(summary["trailing_gap_ms"], 1000.0, delta=0.5)
+        self.assertTrue(any("Camera đứng hình 1.0 giây ngay trước khi dừng" in note for note in summary["warnings"]))
+        recorder.join(timeout=10)
+        # Cửa sổ bị đóng trong lúc camera đứng: phần cuối bị mất cũng được đo.
+        self.captures.clear()
+        second = self.make(gates=(40,))
+        second.start_clip(f"{self.stem}-2", INFO)
+        second.start()
+        self.assertTrue(self.camera().wait_blocked(40))
+        self.clock.now += 0.7
+        second.close()
+        self.camera().release_gate()
+        summary = collect(second, "saved")[-1][1]
+        self.assertEqual((summary["ended_by"], summary["frames"]), ("window_closed", 39))
+        self.assertAlmostEqual(summary["trailing_gap_ms"], 700 + 1000 / 30, delta=0.5)
+
+    def test_a_stop_still_waiting_when_the_thread_is_closed_ends_the_clip_as_a_normal_stop(self):
+        recorder = self.make(gates=(40,))
+        recorder.start_clip(self.stem, INFO)
+        recorder.start()
+        self.assertTrue(self.camera().wait_blocked(40))
+        recorder.stop_clip()  # DỪNG GHI ...
+        recorder.start_clip(f"{self.stem}-2", INFO)
+        recorder.close()  # ... và cửa sổ đóng ngay sau đó, trước khi luồng camera kịp đọc yêu cầu
+        self.camera().release_gate()
+        events = collect(recorder, "closed")
+        self.assertEqual([e[0] for e in events], ["opened", "started", "rejected", "saved", "closed"])
+        self.assertEqual(events[2][1], "Chương trình đang đóng nên clip chưa được ghi.")
+        summary = events[3][1]
+        self.assertEqual((summary["ended_by"], summary["frames"], summary["warnings"]), ("stop", 39, []))
+        self.assertEqual(summary["trailing_gap_ms"], 0.0)
+
+    def test_a_change_of_picture_size_stops_the_clip_with_its_own_reason_and_the_camera_goes_on(self):
+        def resized(index, size):  # từ khung 40 Camo đổi độ phân giải
+            return belt_frame(index, size if index < 40 else (480, 640))
+
+        recorder = self.make(maker=resized)
+        recorder.start_clip(self.stem, INFO)
+        recorder.start()
+        summary = collect(recorder, "saved")[-1][1]
+        self.assertEqual((summary["ended_by"], summary["frames"], summary["stored_frames"]), ("size_changed", 39, 39))
+        self.assertEqual(summary["warning_kinds"], ["cut"])
+        self.assertIn("Clip bị cắt giữa chừng (camera đổi cỡ hình giữa clip)", summary["warnings"][0])
+        self.assertEqual(summary["error"], "Camera đổi độ phân giải giữa clip; clip bị dừng.")
+        self.assertTrue(recorder.is_alive())  # chỉ clip dừng; camera vẫn chạy và ghi được clip mới ở cỡ hình mới
+        recorder.start_clip(f"{self.stem}-sau", INFO)
+        collect(recorder, "started")
+        recorder.stop_clip()
+        self.assertEqual(collect(recorder, "saved")[-1][1]["width"], 480)
+
+    def test_time_spent_on_clip_files_is_not_taken_for_a_slow_camera(self):
+        real_close = ClipWriter.close
+
+        def slow_close(writer, *args, **kwargs):  # đóng file mất 1,5 giây: lúc đó luồng camera không đọc camera
+            self.clock.now += 1.5
+            return real_close(writer, *args, **kwargs)
+
+        recorder = self.make(gates=(50,))
+        recorder.start_clip(self.stem, INFO)
+        with patch.object(ClipWriter, "close", slow_close):
+            recorder.start()
+            self.assertTrue(self.camera().wait_blocked(50))
+            recorder.stop_clip()
+            self.camera().release_gate()
+            collect(recorder, "saved")
+        seen, target = [], self.camera().index + 45
+        deadline = time.monotonic() + 10
+        while self.camera().index < target and time.monotonic() < deadline:
+            try:
+                seen.append(recorder.preview.get(timeout=0.05)[6])
+            except queue.Empty:
+                pass
+        self.assertGreater(len(seen), 5)
+        self.assertEqual(max(live["slow_for"] for live in seen), 0.0)
+        self.assertEqual(max(live["slow_seconds"] for live in seen), 0.0)
+
+
 class WindowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -1625,6 +1996,10 @@ class WindowTests(unittest.TestCase):
         self.assertEqual((summary["flagged"], summary["live_alarms"]), (True, []))
         self.assertIn("CẦN SỬA: Clip bị cắt giữa chừng (camera mất hình)", window.log.toPlainText())
         self.assertNotIn("Clip đạt", window.log.toPlainText())
+        # Clip bị cắt thì không có gì để cân nhắc: nhật ký nói thẳng là không dùng được (đánh dấu hỏng là tùy chọn).
+        self.assertIn("Clip có phần CẦN SỬA (1 lý do, ở các dòng CẦN SỬA và LỖI phía trên). Clip này không dùng được: "
+                      "bấm CLIP HỎNG – BỎ (không bắt buộc) rồi ghi lại nhóm này.", self.lines(window))
+        self.assertFalse(any("Nếu clip không dùng được" in line for line in self.lines(window)))
         # Một hộp cảnh báo phải bấm mới tắt (một thôi: không thêm hộp "Camera đã dừng" cho cùng một sự cố) và có tiếng.
         self.assertEqual([title for title, _ in self.warned], ["Clip bị cắt"])
         self.assertIn(f"Clip {Path(window.clip_jsons[-1]).stem} đã DỪNG GIỮA CHỪNG (camera mất hình)", self.warned[0][1])
@@ -1876,7 +2251,11 @@ class WindowTests(unittest.TestCase):
         self.assertEqual((saved["flagged"], saved["live_alarms"]), (True, [frozen]))
         self.assertTrue(any(note.startswith("Hình đứng yên") for note in saved["warnings"]))
         self.assertEqual([title for title, _ in self.warned], ["Clip cần sửa"])
-        self.assertIn(f"• {frozen}", self.warned[0][1])
+        # Hộp cảnh báo kể mỗi sự cố một lần, bằng câu của file (có số đo); câu cửa sổ ghi lúc đang ghi không lặp lại ở đây.
+        self.assertEqual(self.warned[0][1].count("•"), 1)
+        self.assertIn("• Hình đứng yên", self.warned[0][1])
+        self.assertNotIn(frozen, self.warned[0][1])
+        self.assertIn("Clip có phần CẦN SỬA (1 lý do, ở các dòng CẦN SỬA và LỖI phía trên)", window.log.toPlainText())
         # Vẫn đứng yên sau clip: báo động còn đó, sau lời nhắc về clip vừa ghi ...
         self.pump(window, lambda: window.status.text().startswith("CLIP VỪA GHI CẦN SỬA – xem nhật ký | HÌNH ĐỨNG YÊN | 240×320"))
         self.assertEqual(sum("đang đứng yên" in line for line in self.lines(window)), 1)  # ... nhưng không ghi lại dòng cũ
@@ -2571,6 +2950,308 @@ class WindowTests(unittest.TestCase):
         self.assertEqual([load(p)["flagged"] for p in parts], [True] * len(parts))
         self.assertEqual(len(self.titles("Clip cần sửa")), 1)
         self.assertIn("• không đóng được", self.titles("Clip cần sửa")[0])
+
+
+    def test_a_camera_running_at_its_own_normal_rate_raises_no_alarm_and_gets_no_warning(self):
+        # Camo qua Media Foundation: khai báo 30, đưa đều 29,2–29,5. Trước đây: không báo gì lúc đang ghi, rồi sau
+        # DỪNG GHI clip thành CẦN SỬA ("Mất khoảng … khung hình"). Dòng trạng thái và .json phải nói cùng một điều.
+        window = self.window(period=1 / 29.2)
+        self.open(window)
+        self.pump(window, lambda: window.rate_said)
+        self.assertIn("Camera đưa đều 29.2 khung/giây (khai báo 30): công cụ lấy 29.2 làm mức bình thường, "
+                      "không coi đó là mất khung.", self.lines(window))
+        capture = self.start(window, "chin", 20)
+        seen, target = [], capture.index + 350  # 12 giây
+        self.pump(window, lambda: seen.append(window.status.text()) or capture.index > target, timeout=30)
+        window.stop_clip()
+        self.pump(window, lambda: not window.recording)
+        saved = load(window.clip_jsons[0])
+        self.assertGreater(saved["frames"], 340)
+        self.assertTrue(any("29.2 khung/giây" in text for text in seen))
+        self.assertFalse(any("KHUNG/GIÂY" in text or "NGỪNG" in text for text in seen))  # không báo động lúc đang ghi ...
+        self.assertEqual((saved["warnings"], saved["flagged"], "live_alarms" in saved), ([], False, False))  # ... .json cũng vậy
+        self.assertEqual((saved["expected_fps"], saved["expected_fps_source"], saved["estimated_missing_frames"]),
+                         (29.2, "measured", 0))
+        self.assertIn("Clip đạt các kiểm tra cơ bản. Nhập số hạt nhặt lại rồi bấm LƯU (hoặc Enter).", self.lines(window))
+        self.assertEqual((self.warned, self.beeps), ([], []))
+        self.assertEqual(sum(line.startswith("Camera đưa đều") for line in self.lines(window)), 1)
+
+    def test_a_slow_spell_is_judged_the_same_on_screen_and_in_the_json(self):
+        # Clip 1: camera 30 khung/giây chạy 22 trong đúng 1 giây: chưa phải "chậm". Clip 2: chạy 27 trong 8 giây.
+        periods = {k: 1 / 22 for k in range(260, 282)}
+        periods.update({k: 1 / 27 for k in range(620, 840)})
+        window = self.window(gates=(240, 590), periods=periods)
+        self.open(window)
+        capture = self.start(window, "chin", 20, gate=240)
+        seen = []
+        self.pump(window, lambda: seen.append(window.status.text()) or capture.index > 340)
+        window.stop_clip()
+        self.pump(window, lambda: not window.recording)
+        brief = load(window.clip_jsons[0])
+        self.assertTrue(0.5 < brief["slow_seconds"] < 2.0)
+        self.assertFalse(any("KHUNG/GIÂY" in text for text in seen))
+        self.assertEqual((brief["warnings"], brief["flagged"], self.warned, self.beeps), ([], False, [], []))
+        self.assertIn("Clip đạt các kiểm tra cơ bản. Nhập số hạt nhặt lại rồi bấm LƯU (hoặc Enter).", self.lines(window))
+        window.skip_count_out()
+        capture = self.start(window, "chin", 20, gate=590)
+        self.pump(window, lambda: "CHỈ 27 KHUNG/GIÂY – clip này sẽ phải ghi lại" in window.status.text())  # báo ngay lúc đang chậm
+        self.assertEqual(len(self.beeps), 1)
+        # Camera chạy lại bình thường: quãng chậm đã qua vẫn còn trên dòng trạng thái cho tới hết clip.
+        self.pump(window, lambda: capture.index > 900 and "ĐÃ CÓ LÚC CHỈ 27 KHUNG/GIÂY – clip này sẽ phải ghi lại"
+                  in window.status.text())
+        window.stop_clip()
+        self.pump(window, lambda: not window.recording)
+        saved = load(window.clip_jsons[0])
+        self.assertEqual((saved["expected_fps"], saved["slow_fps"], saved["warning_kinds"]), (30.0, 27.0, ["frames", "slow"]))
+        self.assertAlmostEqual(saved["slow_seconds"], 8.5, delta=1.0)
+        self.assertAlmostEqual(saved["estimated_missing_frames"], 24, delta=2)
+        self.assertTrue(saved["warnings"][1].startswith("Camera chỉ đưa 27.0 khung/giây (bình thường khoảng 30) suốt"))
+        live = "camera chỉ đưa 27 khung/giây (bình thường khoảng 30): đang mất khung; đóng bớt chương trình khác, kiểm tra Camo và cáp USB"
+        self.assertEqual((saved["flagged"], saved["live_alarms"]), (True, [live]))
+        # Hộp cảnh báo sau clip kể sự cố này một lần (hai câu của file), không lặp lại câu cửa sổ đã ghi lúc đang ghi.
+        self.assertEqual(len(self.titles("Clip cần sửa")), 1)
+        box = self.titles("Clip cần sửa")[0]
+        self.assertEqual(box.count("•"), 2)
+        self.assertIn("• Mất khoảng", box)
+        self.assertIn("• Camera chỉ đưa 27.0 khung/giây", box)
+        self.assertNotIn(live, box)
+        self.assertIn("Clip có phần CẦN SỬA (2 lý do, ở các dòng CẦN SỬA và LỖI phía trên)", window.log.toPlainText())
+        self.assertEqual(len(self.beeps), 1)
+
+    def test_a_long_gap_while_recording_is_announced_at_once_and_agrees_with_the_json(self):
+        window = self.window(gates=(5,), periods={50: 0.3})  # giữa clip camera ngừng 0,3 giây
+        self.open(window)
+        capture = self.start(window, "chin", 20, gate=5)
+        self.pump(window, lambda: "CAMERA ĐÃ NGỪNG 300 ms – clip này sẽ phải ghi lại" in window.status.text())
+        self.assertEqual(len(self.beeps), 1)
+        target = capture.index + 60
+        self.pump(window, lambda: capture.index > target)
+        self.assertIn("CAMERA ĐÃ NGỪNG 300 ms", window.status.text())  # còn đó cho tới hết clip
+        window.stop_clip()
+        self.pump(window, lambda: not window.recording)
+        saved = load(window.clip_jsons[0])
+        self.assertEqual(saved["warnings"], ["Mất khoảng 8 khung hình (khoảng trống dài nhất 300 ms); đóng bớt chương trình "
+                                             "khác, kiểm tra Camo và cáp USB."])
+        live = "camera ngừng đưa hình 300 ms giữa hai khung: đã mất khung; kiểm tra Camo và cáp USB"
+        self.assertEqual((saved["warning_kinds"], saved["flagged"], saved["live_alarms"]), (["frames"], True, [live]))
+        self.assertIn(f"CẦN SỬA (đang xảy ra): {live}. Clip đang ghi sẽ phải ghi lại.", self.lines(window))
+        box = self.titles("Clip cần sửa")[0]
+        self.assertEqual((box.count("•"), "• Mất khoảng 8 khung hình" in box), (1, True))
+        self.assertNotIn("Clip đạt", window.log.toPlainText())
+
+    def test_a_camera_whose_reported_rate_is_wrong_is_judged_by_what_it_delivers(self):
+        window = self.window(reported=60.0)  # khai 60 khung/giây, thật ra đưa 30
+        self.open(window)
+        self.pump(window, lambda: window.rate_said)
+        self.assertIn("LƯU Ý: camera khai báo 60 khung/giây nhưng thực tế đưa 30; công cụ lấy 30 làm mức bình thường "
+                      "để phát hiện mất khung.", self.lines(window))
+        saved = load(self.record(window, "chin", 20, frames=150)[0])
+        self.assertEqual((saved["camera_fps_reported"], saved["camera_fps_measured"], saved["expected_fps"], saved["warnings"]),
+                         (60.0, 30.0, 30.0, []))
+        self.assertFalse(any("camera chỉ đưa" in line for line in self.lines(window)))  # không một lần báo "chậm" nào
+        self.assertEqual(self.beeps, [])
+        window.skip_count_out()
+        window.close_camera()
+        self.camera = {"period": 1 / 27}  # khai 30, chỉ đưa 27: không phải mức bình thường, vẫn báo động như trước
+        self.open(window)
+        self.pump(window, lambda: "CHỈ 27 KHUNG/GIÂY" in window.status.text() and window.rate_said)
+        self.assertIn("LƯU Ý: camera đang đưa 27 khung/giây, lệch hơn 5 % so với mức khai báo 30; công cụ vẫn lấy 30 "
+                      "làm mức bình thường.", self.lines(window))
+
+    def test_a_thin_black_edge_under_the_limit_is_neither_announced_nor_flagged(self):
+        def thin(index, size):  # 4 cột đen trên 240 = 1,7 % (dưới mức 2 %); trên mẫu 1/8 thì thành 1 trên 30 cột = 3,3 %
+            frame = belt_frame(index, size)
+            frame[:, :4] = 0
+            return frame
+
+        window = self.window(maker=thin)
+        self.open(window)
+        capture, seen = self.captures[-1], []
+        target = capture.index + 30
+        self.pump(window, lambda: seen.append(window.status.text()) or capture.index > target)
+        summary = load(self.record(window, "bang-tai-trong", 0)[0])
+        self.assertTrue(any("chỉ xem" in text for text in seen))
+        self.assertFalse(any("VIỀN ĐEN" in text for text in seen))
+        self.assertEqual((summary["black_border"]["left"], summary["black_border_share"]), (4, 0.0167))
+        self.assertEqual((summary["warnings"], summary["flagged"], "live_alarms" in summary), ([], False, False))
+        self.assertFalse(any("viền đen" in line for line in self.lines(window)))
+        self.assertIn("Clip băng tải trống đạt các kiểm tra cơ bản.", self.lines(window))
+
+    def test_pressing_start_does_not_read_the_files_of_the_session_again(self):
+        folder = Path(self.folder.name) / "buoi1"
+        folder.mkdir()
+        good = {"status": "complete", "ended_by": "stop", "warnings": [], "part": 1, "width": 240, "height": 320,
+                "group": "chin", "count_out": 5, "started_at": "2026-10-07T10:00:00"}
+        for number in range(60):
+            (folder / f"chin_{number:03d}.json").write_text(json.dumps(dict(good, file=f"chin_{number:03d}.avi")), encoding="utf-8")
+        (folder / "kho_do.json").write_text(json.dumps({"status": "recording", "group": "kho"}), encoding="utf-8")
+        window = self.window()
+        self.open(window)  # lúc mở camera mỗi file được đọc một lần (và clip bỏ dở được nhắc)
+        self.assertEqual(sum("kho_do.avi" in line and "chưa được đóng đúng cách" in line for line in self.lines(window)), 1)
+        self.choose(window, "chin", 5)
+        real_read, reads = quay_video.read_summary, []
+
+        def counted(target):
+            reads.append(Path(target).name)
+            return real_read(target)
+
+        with patch.object(quay_video, "read_summary", counted):
+            window.start_btn.click()
+            # Trước đây: ba lượt đọc cả thư mục ngay trong lúc bấm nút (gần 1 ms mỗi file), nên với vài trăm file
+            # clip nào cũng bắt đầu trễ và bị báo "mất phần đầu".
+            self.assertEqual(reads, [])
+            self.assertTrue(window.waiting)
+        self.pump(window, lambda: window.recording)
+        capture = self.captures[-1]
+        target = capture.index + 40
+        self.pump(window, lambda: capture.index > target)
+        window.stop_clip()
+        self.pump(window, lambda: not window.recording)
+        self.assertEqual(load(window.clip_jsons[0])["warnings"], [])
+        self.assertEqual(sum("chưa được đóng đúng cách" in line for line in self.lines(window)), 1)  # vẫn chỉ nhắc một lần
+        # File đổi trên đĩa thì lần sau được đọc lại: clip vừa ghi (chưa có số hạt) và một file bị chương trình khác sửa.
+        self.assertEqual(quay_video.uncounted_clips(folder), [Path(window.clip_jsons[0]).with_suffix(".avi").name])
+        (folder / "chin_000.json").write_text(json.dumps({"status": "recording", "group": "chin", "x": 1}), encoding="utf-8")
+        self.assertEqual(quay_video.unfinished_clips(folder), ["chin_000.avi", "kho_do.avi"])
+
+    def test_closing_right_after_stop_keeps_the_clip_a_normal_stop_and_still_asks_for_its_count(self):
+        window = self.window(gates=(5, 60))
+        self.open(window)
+        capture = self.start(window, "chin", 20, gate=5)
+        self.pump(window, lambda: capture.blocked(60))
+        window.stop_btn.click()  # DỪNG GHI: yêu cầu còn nằm chờ vì luồng camera đang đợi khung kế tiếp ...
+        timer = threading.Timer(0.3, capture.release_gate, args=(60,))
+        timer.start()
+        self.addCleanup(timer.cancel)
+        asked = []
+        with patch.object(quay_video.RecorderWindow, "confirm_close", lambda w: bool(asked.append("đang ghi")) or True), \
+                patch.object(quay_video.RecorderWindow, "confirm_close_unsaved", lambda w: bool(asked.append("chưa lưu số"))):
+            self.assertFalse(window.close())  # ... rồi đóng cửa sổ ngay
+        # Không hỏi "Đang ghi…" và không cắt clip: clip được lưu như một lần dừng bình thường, rồi mới hỏi về số hạt.
+        self.assertEqual(asked, ["chưa lưu số"])
+        summary = load(window.clip_jsons[0])
+        self.assertEqual((summary["ended_by"], summary["frames"], summary["warnings"]), ("stop", 54, []))  # khung 6..59
+        self.assertNotIn("count_out_note", summary)
+        self.assertTrue(window.count_pending and window.recorder.is_alive())
+        window.count_out.setText("20")
+        window.save_count.click()
+        self.assertEqual(load(window.clip_jsons[0])["count_out"], 20)
+
+    def test_a_wrongly_saved_count_can_be_corrected_and_a_wild_number_defaults_to_fixing_it(self):
+        asked = []
+        ask = patch.object(quay_video.RecorderWindow, "ask_text",
+                           lambda w, title, label, **kw: (asked.append(kw.get("safe")), "")[1])
+        ask.start()
+        self.addCleanup(ask.stop)
+        window = self.window()
+        window.show()
+        self.assertFalse(window.fix_count.isEnabled())
+        self.open(window)
+        clip = self.record(window, "chin", 20)[0]
+        self.assertFalse(window.fix_count.isEnabled())  # chưa lưu số nào thì chưa có gì để sửa
+        window.count_out.setText("2")  # gõ nhầm 2 thay vì 20
+        window.save_count.click()
+        self.assertEqual(asked, [True])  # lệch nhiều: trong hộp hỏi lý do, Enter phải rơi vào 'Sửa lại số'
+        self.assertEqual((load(clip)["count_out"], window.count_pending), (2, False))  # (test trả lời 'Lưu')
+        self.assertTrue(window.fix_count.isEnabled())
+        self.assertIs(window.focusWidget(), window.group)  # con trỏ không nằm trên nút mới
+        window.fix_count.click()
+        self.assertTrue(window.count_pending and window.count_out.isEnabled())
+        self.assertFalse(window.fix_count.isEnabled())
+        self.assertEqual(window.count_out.text(), "2")
+        self.assertIs(window.focusWidget(), window.count_out)
+        self.assertIn(Path(clip).stem, window.save_count.text())
+        self.assertEqual(load(clip)["count_out"], 2)  # chưa bấm LƯU thì file chưa đổi
+        self.choose(window, "kho", 3)
+        window.start_btn.click()  # đang sửa dở thì chưa ghi clip mới
+        self.assertIn("chưa có số hạt nhặt lại", self.warned[-1][1])
+        window.count_out.setText("20")
+        window.save_count.click()
+        saved = load(clip)
+        self.assertEqual((saved["count_out"], saved["count_out_corrected"], window.count_pending), (20, True, False))
+        self.assertEqual(len(asked), 1)  # số đã khớp: không hỏi lý do nữa
+        self.assertIn(f"Đã sửa số hạt nhặt lại = 20 vào clip {Path(clip).stem} (1 file).", self.lines(window))
+        window.fix_count.click()  # lệch ít (19 so với 20) thì 'Lưu' vẫn là nút mặc định
+        window.count_out.setText("19")
+        window.save_count.click()
+        self.assertEqual((asked, load(clip)["count_out"]), ([True, False], 19))
+        window.fix_count.click()  # đổi ý: không đếm được. Sau đó không còn số nào để sửa.
+        window.skip_count.click()
+        self.assertEqual((load(clip)["count_out"], window.fix_count.isEnabled()), (None, False))
+        second = self.record(window, "kho", 3)[0]
+        self.assertNotIn("count_out_corrected", load(second))
+        self.assertFalse(window.fix_count.isEnabled())  # clip mới: số của clip trước không còn sửa được từ đây
+        window.count_out.setText("3")
+        window.save_count.click()
+        self.assertEqual((load(second)["count_out"], "count_out_corrected" in load(second)), (3, False))
+        window.discard_btn.click()  # clip đã đánh dấu hỏng thì cũng không sửa số nữa
+        self.assertFalse(window.fix_count.isEnabled())
+
+    def test_the_reason_box_makes_the_way_back_its_default_button_when_asked_to(self):
+        from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QInputDialog
+
+        window = self.window()
+        seen = []
+
+        def inspect(dialog):  # hộp thoại thật của chương trình, nhưng không bao giờ hiện lên chờ bấm
+            box = dialog.findChild(QDialogButtonBox)
+            ok = box.button(QDialogButtonBox.StandardButton.Ok)
+            cancel = box.button(QDialogButtonBox.StandardButton.Cancel)
+            seen.append((ok.text(), ok.isDefault(), cancel.text(), cancel.isDefault()))
+            return QDialog.DialogCode.Rejected
+
+        with patch.object(QInputDialog, "exec", inspect):
+            self.assertIsNone(REAL["ask_text"](window, "Số hạt lệch", "Lý do:", accept="Lưu", cancel="Sửa lại số", safe=True))
+            self.assertIsNone(REAL["ask_text"](window, "Số hạt lệch", "Lý do:", accept="Lưu", cancel="Sửa lại số"))
+        self.assertEqual(seen[0], ("Lưu", False, "Sửa lại số", True))
+        self.assertEqual((seen[1][0], seen[1][2], seen[1][3]), ("Lưu", "Sửa lại số", False))
+
+    def test_belt_direction_is_always_shown_and_stored_whatever_the_app_is_set_to(self):
+        settings = Path(self.folder.name) / "settings.json"
+        settings.write_text(json.dumps({"camera": "3", "direction": "up"}), encoding="utf-8")
+        with patch.object(quay_video.config, "SETTINGS_PATH", settings):
+            window = self.window()
+            self.assertEqual(window.direction.text(), "Hạt phải chạy từ TRÊN xuống DƯỚI trong hình.")
+            self.open(window)
+            note = [line for line in self.lines(window) if line.startswith('LƯU Ý: app đang đặt hướng băng tải là "up"')]
+            self.assertEqual(len(note), 1)
+            self.assertIn("video ghi ở đây luôn theo hướng TRÊN xuống DƯỚI", note[0])
+            summary = load(self.record(window, "bang-tai-trong", 0)[0])
+            self.assertEqual((summary["belt_direction"], summary["app_settings"]["direction"]), ("top_to_bottom", "up"))
+            window.close_camera()
+            settings.write_text(json.dumps({"direction": "down"}), encoding="utf-8")
+            self.open(window)
+            self.assertEqual(sum("hướng băng tải" in line for line in self.lines(window)), 1)  # app đặt đúng thì không nhắc
+
+    def test_closing_with_a_camera_already_known_to_be_hung_does_not_wait_for_it(self):
+        window = self.window(gates=(5, 65))
+        self.open(window)
+        capture = self.start(window, "bang-tai-trong", 0, gate=5)
+        with patch.object(quay_video, "STALL_SECONDS", 0.15):
+            self.pump(window, lambda: capture.blocked(65) and window.stalled)
+        self.assertEqual(quay_video.CLOSE_WAIT, 5.0)  # mức chờ bình thường; camera đã biết là treo thì không chờ ngần ấy
+        started = time.monotonic()
+        with patch.object(quay_video, "RELEASE_WAIT", 0.05):
+            self.assertTrue(window.close())
+        self.assertLess(time.monotonic() - started, 2.5)
+        summary = load(Path(self.folder.name) / "buoi1" / self.files("*.json")[0])
+        self.assertEqual((summary["status"], summary["ended_by"]), ("complete", "camera_stalled"))
+
+    def test_a_change_of_picture_size_cuts_the_clip_and_says_so_in_the_warning_box(self):
+        def resized(index, size):  # từ khung 60 Camo đổi độ phân giải
+            return belt_frame(index, size if index < 60 else (480, 640))
+
+        window = self.window(gates=(5,), maker=resized)
+        self.open(window)
+        self.start(window, "chin", 20, gate=5)
+        self.pump(window, lambda: not window.recording)
+        summary = load(window.clip_jsons[0])
+        self.assertEqual((summary["ended_by"], summary["frames"]), ("size_changed", 54))
+        self.assertEqual([title for title, _ in self.warned], ["Clip bị cắt"])  # một hộp: lý do thật, không phải "camera mất hình"
+        self.assertIn("đã DỪNG GIỮA CHỪNG (camera đổi cỡ hình giữa clip)", self.warned[0][1])
+        self.assertTrue(window.opened and window.recorder is not None)  # camera vẫn mở, hình xem trước hiện cỡ mới
+        self.pump(window, lambda: "480×640 DỌC" in window.status.text())
+        self.assertFalse(any(line.startswith("LỖI: Camera") for line in self.lines(window)))
 
 
 if __name__ == "__main__":

@@ -186,18 +186,33 @@ không cần ESP32. Đóng app Coffee Sorter trước khi mở, vì hai chương
 1. Chạy `QUAY_VIDEO.bat`, nhập **Camera ID** giống trong app, bấm **MỞ CAMERA**.
 2. Hình phải **DỌC** (cao hơn rộng), kín khung, băng tải chạy **từ trên xuống dưới**. Nếu nhật ký ghi `NGANG`
    hoặc thanh trạng thái báo `HÌNH CÓ VIỀN ĐEN`: sửa trong Camo (xoay/cắt hình), rồi **ĐÓNG CAMERA** và mở lại.
-   Viền xanh mảnh quanh hình xem trước chỉ để thấy mép hình; nó không nằm trong file.
+   Viền xanh mảnh quanh hình xem trước chỉ để thấy mép hình; nó không nằm trong file. Hướng băng tải thì công cụ
+   không tự kiểm tra được (điện thoại gắn ngược vẫn cho hình dọc): dòng `Hạt phải chạy từ TRÊN xuống DƯỚI trong hình`
+   luôn nằm dưới hình xem trước, và mỗi clip ghi `belt_direction: top_to_bottom` bất kể app đang đặt hướng nào.
+   Khoảng 5 giây sau khi mở camera, công cụ đo xong **tốc độ bình thường** của camera. Camo qua Media Foundation
+   đưa đều khoảng 29,4–29,5 khung/giây dù khai báo 30; khi đó nhật ký có dòng `Camera đưa đều 29.4 khung/giây
+   (khai báo 30)…`: đó là bình thường, không phải mất khung. Nên chờ qua 5 giây đó rồi mới ghi clip đầu tiên.
 3. Mỗi clip là **một nhóm hạt**: chọn nhóm, nhập số hạt thả vào, **BẮT ĐẦU GHI**, chờ dòng trạng thái đỏ
    `ĐANG GHI` và số khung trong dòng đó bắt đầu tăng rồi mới thả hạt, **DỪNG GHI**. Đầu mỗi buổi ghi một clip
    **Băng tải trống** trước.
    Thanh trạng thái nền đỏ = đang ghi, đang có sự cố, hoặc clip vừa rồi phải ghi lại.
 4. Sau clip có hạt: gõ **số hạt nhặt lại** rồi Enter (với clip sạch, ô đã sẵn con trỏ). Số lệch thì ghi lý do vào ô
-   *Ghi chú sau khi ghi*. Không đếm được: **KHÔNG ĐẾM ĐƯỢC**. Clip hỏng (nhầm nhóm, hạt rơi…): **CLIP HỎNG – BỎ**
+   *Ghi chú sau khi ghi*; số lệch nhiều (gõ 2 thay vì 20) thì trong hộp hỏi lý do Enter rơi vào `Sửa lại số`.
+   Lỡ lưu nhầm số: bấm **SỬA SỐ ĐÃ LƯU**, gõ số đúng rồi LƯU (clip có thêm `count_out_corrected: true`); sửa được
+   cho tới khi bắt đầu clip sau. Không đếm được: **KHÔNG ĐẾM ĐƯỢC**. Clip hỏng (nhầm nhóm, hạt rơi…): **CLIP HỎNG – BỎ**
    (công cụ hỏi lại một lần) rồi ghi lại nhóm đó; công cụ chỉ đánh dấu, không bao giờ xóa hay đổi tên file.
-5. Dòng `CẦN SỬA` trong nhật ký nghĩa là clip có vấn đề (mất phần đầu/phần cuối, mất khung, camera chậm dưới
-   khoảng 28,5 khung/giây, hình đứng yên, camera treo, ảnh đen, viền đen…). Khi đó công cụ hiện **hộp cảnh báo
-   phải bấm mới tắt**, dòng trạng thái giữ lời nhắc đỏ `CLIP VỪA GHI CẦN SỬA` cho tới clip sau, và nếu vẫn muốn
-   lưu số hạt thì bị hỏi lại (`Vẫn dùng, lưu số` / `Trở lại`). Đọc lý do, sửa, rồi ghi lại nhóm đó.
+5. Dòng `CẦN SỬA` trong nhật ký nghĩa là clip có vấn đề (mất phần đầu/phần cuối, mất khung, camera chậm, hình đứng
+   yên, camera treo, ảnh đen, viền đen, độ sáng trôi…). Khi đó công cụ hiện **hộp cảnh báo phải bấm mới tắt**, dòng
+   trạng thái giữ lời nhắc đỏ `CLIP VỪA GHI CẦN SỬA` cho tới clip sau, và nếu vẫn muốn lưu số hạt thì bị hỏi lại
+   (`Vẫn dùng, lưu số` / `Trở lại`). Đọc lý do, sửa, rồi ghi lại nhóm đó.
+   - **Camera chậm / mất khung** chỉ có một tiêu chí, dùng cho cả báo động lúc đang ghi lẫn file `.json`: tốc độ của
+     một giây gần nhất thấp hơn 95 % tốc độ bình thường của chính camera (ví dụ dưới 28 khi camera vẫn đưa 29,4)
+     **liên tục hơn 2 giây**, hoặc **một khoảng trống dài hơn 200 ms** giữa hai khung. Lúc đang ghi, dòng trạng thái
+     báo ngay `CHỈ … KHUNG/GIÂY` hoặc `CAMERA ĐÃ NGỪNG … ms` (có tiếng báo) và giữ nó tới hết clip; clip nào không
+     có báo động đó thì sau khi dừng cũng không bị đánh dấu vì tốc độ khung. Vài khung rớt lẻ tẻ không bị coi là lỗi.
+   - **Độ sáng**: chỉ độ sáng *trôi chậm* (trung bình từng giây lệch nhau hơn 12/255 trong một clip) mới là `CẦN SỬA`
+     (phơi sáng chưa khóa hoặc đèn thay đổi). Đèn nhấp nháy nhanh (gợn khoảng 1 Hz, cỡ 10 %) chỉ có dòng
+     `LƯU Ý: Ánh sáng nhấp nháy nhanh…`: clip vẫn dùng được, khóa phơi sáng không sửa được nó.
 6. Clip **tự dừng** giữa chừng (ổ đĩa còn dưới 1 GB, không ghi được file, camera mất hình hoặc treo): có tiếng báo,
    hộp cảnh báo `Clip bị cắt` và lời nhắc đỏ `CLIP VỪA RỒI BỊ CẮT`. **Dừng thả hạt ngay**; hạt thả sau lúc đó không
    được ghi. Xử lý sự cố rồi ghi lại nhóm đó từ đầu. Tiếng báo cũng kêu khi có sự cố trong lúc đang ghi.
@@ -216,6 +231,14 @@ mang): nó là `true` khi file có cảnh báo trong `warnings`, hoặc khi cử
 `live_alarms`). Clip có dấu mà người ghi vẫn bấm `Vẫn dùng, lưu số` thì có thêm `kept_flagged: true`: đọc
 `warnings` và `live_alarms` rồi mới quyết định dùng hay không. Vài số đo đi kèm: `leading_gap_ms` (từ lúc bấm
 BẮT ĐẦU GHI tới khung đầu tiên được lưu), `trailing_gap_ms` (camera đứng bao lâu ngay trước khi dừng),
-`estimated_missing_frames` và `expected_fps` (số khung ước lượng bị mất so với tốc độ bình thường của camera).
+`expected_fps` (tốc độ bình thường của camera; `expected_fps_source` cho biết nó là `measured` – đo lúc xem trước,
+ghi ở `camera_fps_measured` –, `reported` – số camera tự khai, khi clip bắt đầu trước lúc đo xong – hay `nominal` – 30),
+`slow_seconds` / `slow_fps` (quãng dài nhất camera chậm liên tục và tốc độ thấp nhất trong quãng đó; quá 2 giây thì
+clip bị đánh dấu) và `estimated_missing_frames` (số khung ước lượng thiếu so với tốc độ bình thường: **chỉ là con
+số**, tự nó không đánh dấu clip). `brightness_drift` là độ sáng trôi chậm, `brightness_ripple` là phần nhấp nháy
+nhanh. `warning_kinds` là tên ngắn của từng dòng trong `warnings` (`cut`, `broken_file`, `short`, `lost_head`,
+`lost_tail`, `frames`, `frozen`, `slow`, `black`, `dark`, `clipped`, `light`, `border`, `landscape`, `directshow`);
+`remarks` là những dòng `LƯU Ý` không làm clip thành `CẦN SỬA`. Clip tự dừng vì Camo đổi độ phân giải có
+`ended_by: size_changed` (camera vẫn chạy; sang tên buổi mới hoặc sửa lại Camo rồi ghi lại nhóm đó).
 Nếu file `.json` bị chương trình khác giữ quá lâu, mã SHA-256 được lưu ra file `.sha256` cạnh clip và nhật ký có
 dòng `LƯU Ý: chưa ghi được mã kiểm tra…`.

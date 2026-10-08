@@ -128,6 +128,8 @@ class FramePipeline:
                     "probabilities": [float(v) for v in p],
                     "captured": now(),
                     "observations": t.observations,
+                    # Khung của hạt tại khung hình phát lệnh, theo pixel của ảnh đã thu về 960 px.
+                    "bbox": [float(v) for v in t.bbox],
                 }
             )
         if not draw:

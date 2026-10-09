@@ -1,0 +1,451 @@
+// =====================================================================================
+// CoffeeSorter_ESP32_3Lan.ino - FIRMWARE CHAY THAT cho may phan loai 2 KHOI x 3 LAN.
+// Board: ESP32 classic / WROOM-32 (Arduino IDE: "ESP32 Dev Module"). KHONG dung cho S3/WROVER.
+// Can goi board "esp32 by Espressif Systems" ban 3.x (da bien dich voi 3.3.10).
+// Giu file sorter_core3.h trong cung thu muc. Serial 115200 baud.
+// App tren laptop KHONG can sua: giao thuc COFFEE2 giong het ban 4 lan.
+// KHONG nap ban 4 lan (CoffeeSorter_ESP32) cho may nay: ban do doc va kich ca chan cua lan 4.
+//
+// MAY LAM GI
+//   Camera + AI tren laptop gui cho moi hat: lan (1..3) va nhom
+//       U = xanh / chua chin,  R = chin,  D = hat loai (kho),  X = chua chac.
+//   KHOI 1 danh hat U.  KHOI 2 danh hat D va X.  Hat R KHONG bao gio bi danh, chay toi cuoi bang.
+//   Moi lan co cam bien + solenoid rieng o tung khoi; 3 lan chay doc lap voi nhau.
+//   Thoi gian Cho / Danh / Nghi cua tung solenoid do app gui xuong moi lan bam BAT DAU.
+//
+// NOI DAY (lay nguyen tu Test_6_CamBien_6_Solenoid.ino, da chay tren may that)
+//   Kenh   Vi tri          OUT cam bien    S/IN MOSFET    Hang trong bang cua app
+//    1     Khoi 1 lan 1    GPIO27          GPIO26         1
+//    2     Khoi 1 lan 2    GPIO32          GPIO18         2
+//    3     Khoi 1 lan 3    GPIO33          GPIO19         3
+//    4     Khoi 2 lan 1    GPIO34          GPIO21         5
+//    5     Khoi 2 lan 2    GPIO35          GPIO22         6
+//    6     Khoi 2 lan 3    GPIO36 (VP)     GPIO16         7
+//   LAN 4 DA BO o ca hai khoi. Firmware nay khong cau hinh, khong doc, khong kich chan nao
+//   cua lan 4. Hang 4 va 8 trong bang cua app van duoc nhan (tra loi ACK) nhung khong dung.
+//   Lenh ITEM cho lan 4 bi tu choi (<FAULT:ITEM_LANE4>, tat het, dung phien):
+//   trong app phai VE DUNG 3 VUNG LAN truoc khi chay (chua ve thi app chia anh thanh 4 cot).
+//   Cam bien: CO HAT = LOW. OUT cua cam bien phai tuong thich 3V3 va KHONG duoc tha noi: neu OUT
+//   la open-collector thi PHAI CO pull-up ngoai 10k len 3V3 (GPIO34/35/36 khong co pull-up noi).
+//   Kiem tra: bang trong, go S -> ca 6 RAW phai la 1.
+//   MOSFET: HIGH = solenoid co dien. Moi S/IN PHAI CO pull-down 10k xuong GND: luc ESP32 dang
+//   reset hoac dang nap, 6 chan nay tha noi va chi dien tro do giu solenoid tat.
+//   Kiem tra: bat nguon solenoid, giu nut EN 10 giay -> khong solenoid nao duoc nhuc nhich.
+//   Diode song song moi cuon.
+//
+// BAT BUOC TRUOC KHI PHAN LOAI HAT THAT: DO THOI GIAN HAT DI, roi dat 4 hang so MIN / MAX o muc 3.
+//   Khi MIN con 0 va MAX con 8000 / 15000 thi chi can MOT lenh thua (AI bao hat khong co that),
+//   MOT hat AI sot, hay hai hat dinh nhau la moi hat di sau TRONG LAN DO co the bi xu ly lech mot
+//   hat (hat nay nhan quyet dinh cua hat kia) cho toi khi lan do trong 8 giay (khoi 1) / 15 giay
+//   (khoi 2). Firmware khong tu biet duoc viec nay. Cho toi luc da dat MIN / MAX: tha hat THUA
+//   (trong mot lan, hat sau chi vao khi hat truoc da qua khoi 2).
+//   Cach do: chay mot phien trong app, tha thua vai chuc hat. Trong nhat ky cua app, firmware in
+//       <INFO:HAT_DI:K1:min=..:max=..:n=..>   tu luc nhan ITEM toi cam bien khoi 1 (ms, n = so hat)
+//       <INFO:HAT_DI:K2:min=..:max=..:n=..>   tu cam bien khoi 1 toi cam bien khoi 2
+//   moi khi min / max thay doi. Lay dong CUOI CUNG cua K1 va K2: dat MIN = 70% min, MAX = 130% max,
+//   nap lai. Doi vach camera, toc do bang hay may tinh chay AI thi phai do lai.
+//
+// CAC HANG SO BAN CO THE MUON DOI (muc 1, 2, 3 ngay ben duoi; sua roi nap lai)
+//   SENSOR_PIN / MOSFET_PIN      chan cua 6 kenh
+//   SENSOR_ACTIVE / MOSFET_ON    cuc tinh cam bien / module MOSFET
+//   MISMATCH_POLICY              'A' = hat khong khop lenh AI thi chay tiep; 'B' = dung may
+//   SENSOR_SILENT_LIMIT          (A) bay nhieu lenh lien tiep het han o mot cam bien -> loi (0 = tat)
+//   SENSOR_STUCK_MS              cam bien bi che lien tuc lau hon the khi dang chay -> loi (0 = tat)
+//   FIRST_MAX_AGE_MS             ITEM cho cam bien khoi 1 toi da bao lau (mac dinh 8000)
+//   SECOND_MAX_AGE_MS            hat cho cam bien khoi 2 toi da bao lau (mac dinh 15000)
+//   FIRST_MIN_AGE_MS             thoi gian NGAN NHAT tu luc nhan ITEM toi cam bien khoi 1 (0 = tat)
+//   SECOND_MIN_AGE_MS            thoi gian NGAN NHAT tu cam bien khoi 1 toi cam bien khoi 2 (0 = tat)
+//   DETECT_DEBOUNCE_MS / CLEAR_DEBOUNCE_MS   loc nhieu cam bien
+//   NOTE_GAP_MS                  khoang cach it nhat giua hai dong <NOTE:...>
+//   Thoi gian Cho / Danh / Nghi KHONG nam o day: chinh trong tab Cau hinh cua app.
+//
+// AN TOAN (giong ban 4 lan)
+//   Tat ca 6 solenoid ve OFF khi: app bam dung (<ESTOP>), mat nhip tim cua laptop qua
+//   HEARTBEAT_MS, hoac co bat ky loi nao (<FAULT:...>). Chua ARM thi cam bien khong kich gi.
+//   Moi xung tu tat sau thoi gian Danh; khong xung nao dai qua PULSE_MAX_MS.
+//
+// THU TAY TREN SERIAL MONITOR (115200 baud, chon Newline) - chi khi app CHUA chay phien:
+//   1..6 = danh thu kenh do 1 lan;  S = trang thai;  H = huong dan;  X hoac OFF = tat het.
+//   Khi phien dang chay cac lenh nay KHONG duoc nhan (may bao BAD_COMMAND va tat het).
+//   Khi app dang noi (vua gui dong nao do trong MANUAL_LOCK_MS) cac lenh nay cung bi bo qua.
+// =====================================================================================
+#include <Arduino.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <string.h>
+#include <ctype.h>
+#if defined(ARDUINO_ARCH_ESP32)
+#include "driver/gpio.h"
+#endif
+#include "sorter_core3.h"
+
+// ====== 1. CHAN VA CUC TINH. Thu tu: kenh 1..6 = K1L1, K1L2, K1L3, K2L1, K2L2, K2L3 ======
+const uint8_t SENSOR_PIN[CHANNELS] = {27, 32, 33, 34, 35, 36};
+const uint8_t MOSFET_PIN[CHANNELS] = {26, 18, 19, 21, 22, 16};
+// DOI O DAY neu logic cam bien/module cua ban nguoc lai.
+const uint8_t SENSOR_ACTIVE = LOW;
+const uint8_t MOSFET_ON = HIGH;
+const uint8_t MOSFET_OFF = LOW;
+
+// ====== 2. CHINH SACH KHI HAT VA LENH AI KHONG KHOP ======
+// 'A' (mac dinh): may CHAY TIEP. Hat toi cam bien ma AI khong gui lenh (AI sot 1-5 hat / 100):
+//       khoi 1 KHONG danh; khoi 2 danh nhu hat chua chac -> hat la khong lan vao hat chin.
+//       ITEM khong co hat toi thi het han va bi bo (co dong ghi chu), khong dung may.
+//       Solenoid con ban thi bo phat do (co dong ghi chu), khong dung may.
+//       LUU Y: khi phien dang chay, BAT CU THU GI di qua cam bien khoi 2 ma khong co lenh AI
+//       deu bi danh, ke ca ban tay.
+// 'B': nhu ban 4 lan: gap cac truong hop tren thi <FAULT:...>, tat het, app dung phien.
+const char MISMATCH_POLICY = 'A';
+// Chinh sach A KHONG bo qua cam bien hong. Hai gioi han duoi day van tat het va dung phien:
+// SENSOR_SILENT_LIMIT: bay nhieu muc LIEN TIEP het han o cung mot cam bien ma cam bien do khong
+//   thay hat nao -> <FAULT:SENSOR_SILENT_KxLy> (cam bien hong / lech / bi che, vung lan trong app
+//   ve sai; voi khoi 2 con co the do cam bien khoi 1 bao gia). AI sot 1-5 hat / 100 khong tao ra
+//   5 lan lien tiep. 0 = tat (khi do cam bien khoi 2 hong se de hat loai chay vao hat chin ma
+//   may khong bao gi).
+// SENSOR_STUCK_MS: khi phien dang chay, mot cam bien bao CO HAT lien tuc lau hon the (hat ket,
+//   cam bien bi che, day long) -> <FAULT:SENSOR_STUCK_KxLy>. Hat di qua chi che vai chuc ms. 0 = tat.
+const uint8_t SENSOR_SILENT_LIMIT = 5;
+const uint32_t SENSOR_STUCK_MS = 3000;
+
+// ====== 3. THOI GIAN (ms) ======
+// Mot muc trong hang doi chi duoc ghep voi hat khi tuoi cua no nam giua MIN va MAX.
+// MAX: qua bay nhieu ms ma hat khong toi cam bien thi bo muc do.
+const uint32_t FIRST_MAX_AGE_MS = 8000;    // tu luc nhan ITEM toi cam bien khoi 1
+const uint32_t SECOND_MAX_AGE_MS = 15000;  // tu cam bien khoi 1 toi cam bien khoi 2
+// MIN: 0 = TAT. Khi da do duoc thoi gian hat di (dong <INFO:HAT_DI:...>), dat MIN = 70% thoi gian
+// ngan nhat va MAX = 130% thoi gian dai nhat. Luc do hat bi AI sot hau nhu khong con "lay nham"
+// ITEM cua hat phia sau no, va lenh thua het han truoc khi hat ke tiep toi.
+const uint32_t FIRST_MIN_AGE_MS = 0;       // tu luc nhan ITEM toi cam bien khoi 1
+const uint32_t SECOND_MIN_AGE_MS = 0;      // tu cam bien khoi 1 toi cam bien khoi 2
+const uint32_t DETECT_DEBOUNCE_MS = 3;     // cam bien phai bao CO HAT lien tuc bay nhieu ms
+const uint32_t CLEAR_DEBOUNCE_MS = 30;     // cam bien phai TRONG lien tuc bay nhieu ms moi tinh hat moi
+const uint32_t NOTE_GAP_MS = 250;          // toi da 1 dong <NOTE:...> moi 250 ms
+const uint32_t HEARTBEAT_MS = 1200;        // khong nen doi: app gui <PING> moi 200 ms
+const uint32_t BOOT_SETTLE_MS = 1000;      // sau khi cap dien bay nhieu ms moi cho ARM. KHONG TANG:
+                                           // app chi thu ARM 3 lan trong khoang 1,2 giay sau khi mo cong
+const uint32_t MANUAL_LOCK_MS = 2000;      // sau moi dong cua app ('<...>'), bo qua lenh thu tay bay nhieu ms
+const uint32_t PULSE_MAX_MS = 3000;        // thoi gian Danh lon nhat app duoc phep gui
+const uint32_t PULSE_GUARD_MS = 100;       // chot thu hai: cuon nao co dien qua MAX + GUARD -> loi, tat het
+
+static_assert(MISMATCH_POLICY == 'A' || MISMATCH_POLICY == 'B', "MISMATCH_POLICY chi nhan 'A' hoac 'B'");
+static_assert(FIRST_MIN_AGE_MS < FIRST_MAX_AGE_MS, "FIRST_MIN_AGE_MS phai nho hon FIRST_MAX_AGE_MS");
+static_assert(SECOND_MIN_AGE_MS < SECOND_MAX_AGE_MS, "SECOND_MIN_AGE_MS phai nho hon SECOND_MAX_AGE_MS");
+static_assert(SENSOR_STUCK_MS == 0 || SENSOR_STUCK_MS >= 500, "SENSOR_STUCK_MS: 0 (tat) hoac tu 500 ms tro len");
+
+// ====== Trang thai ======
+SorterCore3 sorter;
+uint32_t sessionToken = 0, lastHost = 0, bootTime = 0;
+bool hostSeen = false;       // da tung nhan dong bat dau bang '<' (app dang noi vao cong nay)
+uint32_t lastHostLine = 0;   // luc nhan dong '<...>' gan nhat
+struct SensorState {
+  bool candidate = false, stable = false;
+  uint32_t since = 0, detections = 0;
+};
+SensorState sensors[CHANNELS];
+bool outputOn[CHANNELS] = {};         // muc dang ghi ra tung chan MOSFET
+uint32_t outputSince[CHANNELS] = {};  // luc chan do duoc bat (cho chot thu hai)
+uint32_t outputPulses[CHANNELS] = {}; // dem so lan kich (lenh S)
+
+// Hang doi gui Serial khong chan loop: viec in khong duoc lam keo dai xung solenoid.
+const uint8_t TX_LINES = 32, TX_WIDTH = 96;
+char tx[TX_LINES][TX_WIDTH];
+uint8_t txHead = 0, txCount = 0, txPos = 0;
+bool txOverflow = false;
+char rx[128];
+uint8_t rxLen = 0;
+bool rxDiscard = false;      // sau RX_OVERFLOW: bo het phan con lai cua dong qua dai
+// Thoi gian hat di da bao cho app trong phien nay ([0] = ITEM -> khoi 1, [1] = khoi 1 -> khoi 2).
+bool ageSent[2] = {};
+uint32_t ageSentMin[2] = {}, ageSentMax[2] = {};
+
+void queueLine(const char* format, ...) __attribute__((format(printf, 1, 2)));
+void queueLine(const char* format, ...) {
+  if (txCount == TX_LINES) { txOverflow = true; return; }
+  char* row = tx[(txHead + txCount) % TX_LINES];
+  va_list args;
+  va_start(args, format);
+  vsnprintf(row, TX_WIDTH - 1, format, args);  // chua 1 cho cho '\n'; dong dai qua thi bi cat
+  va_end(args);
+  size_t len = strlen(row);
+  row[len] = '\n';
+  row[len + 1] = '\0';
+  ++txCount;
+}
+
+void drainTx() {
+  if (!txCount) return;
+  size_t remaining = strlen(tx[txHead]) - txPos;
+  int available = Serial.availableForWrite();
+  if (available <= 0) return;
+  size_t n = remaining;
+  if (n > size_t(available)) n = size_t(available);
+  if (n > 64) n = 64;
+  txPos += Serial.write(reinterpret_cast<const uint8_t*>(tx[txHead] + txPos), n);
+  if (txPos == strlen(tx[txHead])) { txHead = (txHead + 1) % TX_LINES; --txCount; txPos = 0; }
+}
+
+// Ghi muc OFF vao chot ngo ra TRUOC khi chan thanh OUTPUT. Voi core ESP32 3.x, digitalWrite()
+// goi truoc pinMode() bi bo qua, nen tren ESP32 goi thang gpio_set_level() cua ESP-IDF.
+void latchOff(uint8_t pin) {
+#if defined(ARDUINO_ARCH_ESP32)
+  gpio_set_level(gpio_num_t(pin), MOSFET_OFF);
+#else
+  digitalWrite(pin, MOSFET_OFF);
+#endif
+}
+
+// Duong DUY NHAT bat/tat solenoid khi dang chay. ch = 0..5.
+void setOutput(uint8_t ch, bool on) {
+  if (ch >= CHANNELS) return;
+  digitalWrite(MOSFET_PIN[ch], on ? MOSFET_ON : MOSFET_OFF);
+  if (on && !outputOn[ch]) { outputSince[ch] = millis(); ++outputPulses[ch]; }
+  outputOn[ch] = on;
+}
+
+void reportEvent(uint32_t seq, uint8_t stage, const char* action) {
+  queueLine("<EVENT:%lu:%lu:%u:%s>", (unsigned long)sessionToken, (unsigned long)seq, unsigned(stage), action);
+}
+void reportFault(const char* reason) { queueLine("<FAULT:%s>", reason); }
+const char* const NOTE_NAME[NOTE_KINDS] = {"NOITEM", "EARLY", "BUSY", "EXPIRED"};
+void reportNote(uint8_t kind, uint8_t stage, uint8_t lane, uint16_t count) {
+  queueLine("<NOTE:%s:%u:%u:%u>", kind < NOTE_KINDS ? NOTE_NAME[kind] : "?", unsigned(stage), unsigned(lane), unsigned(count));
+}
+
+// ====== THU TAY (chi khi CHUA ARM) ======
+void printHelp() {
+  if (txCount + 6 > TX_LINES) return;
+  queueLine("CoffeeSorter 3 LAN (2 khoi x 3 lan) | che do %c | 115200 baud, chon Newline", MISMATCH_POLICY);
+  queueLine("THU TAY, chi khi app CHUA chay phien: 1..6 danh thu kenh do 1 lan; S trang thai; H; X tat het");
+  queueLine("Kenh 1,2,3 = khoi 1 lan 1,2,3 (danh hat XANH); kenh 4,5,6 = khoi 2 lan 1,2,3 (danh hat LOAI)");
+  queueLine("Khoi1: CB27/32/33 -> SOL26/18/19; Khoi2: CB34/35/36 -> SOL21/22/16.");
+  queueLine("Lenh S: RAW 0 = CO VAT, 1 = TRONG (cam bien active LOW); xN = so lan da thay / da danh.");
+  queueLine("Danh thu dung cot Danh app gui gan nhat (chua gui: 80 ms); lenh 1..6 khong ap dung Cho.");
+}
+
+void printStatus() {
+  if (txCount + 7 > TX_LINES) return;
+  static const char* const PHASE[3] = {"IDLE", "PULSE", "REST"};
+  queueLine("3 LAN | che do %c | chua ARM | moi dong: cam bien | solenoid | Cho/Danh/Nghi", MISMATCH_POLICY);
+  for (uint8_t ch = 0; ch < CHANNELS; ++ch) {
+    const uint8_t phase = sorter.channels[ch].phase;
+    const Timing& t = sorter.timing[ch];
+    queueLine("%u K%uL%u: CB GPIO%u RAW=%d %s x%lu | SOL GPIO%u %s x%lu | %lu/%lu/%lu ms",
+      unsigned(ch + 1), unsigned(ch / LANES + 1), unsigned(ch % LANES + 1),
+      unsigned(SENSOR_PIN[ch]), digitalRead(SENSOR_PIN[ch]), sensors[ch].stable ? "CO" : "KHONG",
+      (unsigned long)sensors[ch].detections,
+      unsigned(MOSFET_PIN[ch]), phase < 3 ? PHASE[phase] : "?", (unsigned long)outputPulses[ch],
+      (unsigned long)t.wait, (unsigned long)t.pulse, (unsigned long)t.rest);
+  }
+}
+
+// Dong KHONG bat dau bang '<' = nguoi go tren Serial Monitor. Chi goi khi CHUA ARM.
+// Khong lenh nao o day ARM duoc may; lenh 1..6 chi tao DUNG MOT xung, tu tat trong tick().
+void manualCommand(const char* s, uint32_t now) {
+  while (*s == ' ') ++s;
+  size_t len = strlen(s);
+  while (len && s[len - 1] == ' ') --len;
+  if (len == 0) return;
+  const char c = (len == 1) ? char(toupper((unsigned char)s[0])) : char(0);
+  const bool off = len == 3 && toupper((unsigned char)s[0]) == 'O' && toupper((unsigned char)s[1]) == 'F' &&
+                   toupper((unsigned char)s[2]) == 'F';
+  if (c >= '1' && c < char('1' + CHANNELS)) {
+    const uint8_t ch = uint8_t(c - '1');
+    if (sorter.manual(ch, now)) {
+      queueLine("SOL%u ON | GPIO%u | %lu ms", unsigned(ch + 1), unsigned(MOSFET_PIN[ch]), (unsigned long)sorter.timing[ch].pulse);
+    } else {
+      queueLine("SOL%u BUSY: bo qua lan nay (dang danh/nghi)", unsigned(ch + 1));
+    }
+  } else if (c == 'S') {
+    printStatus();
+  } else if (c == 'H') {
+    printHelp();
+  } else if (c == 'X' || off) {
+    sorter.stop();
+    queueLine("TAT: da tat 6 solenoid.");
+  } else {
+    queueLine("Lenh sai. Khi app chua chay phien: 1..6 / S / H / X.");
+  }
+}
+
+// ====== GIAO THUC COFFEE2 (giong ban 4 lan) ======
+void processCommand(const char* s, uint32_t now) {
+  if (s[0] == '<') { hostSeen = true; lastHostLine = now; }
+  if (strcmp(s, "<PING>") == 0) { lastHost = now; queueLine("<PONG>"); return; }
+  if (strcmp(s, "<HELLO:2>") == 0) { queueLine("<READY:COFFEE2>"); return; }
+  if (strcmp(s, "<ESTOP>") == 0) { sorter.stop(); queueLine("<ESTOP_ACK>"); return; }
+  if (s[0] != '<') {
+    // Lenh thu tay. Dang ARM thi KHONG nhan: xu ly nhu moi lenh sai khac (tat het, bao loi).
+    if (sorter.armed) { sorter.trip("BAD_COMMAND"); return; }
+    // App dang noi (no gui HELLO / PING it nhat moi 0,2 giay): khong nhan lenh thu tay, de mot dong
+    // rac ngay sau khi phien bi loi khong kich duoc solenoid.
+    if (hostSeen && !SorterCore3::elapsed(now, lastHostLine, MANUAL_LOCK_MS)) {
+      queueLine("App dang ket noi: bo qua lenh thu tay.");
+      return;
+    }
+    manualCommand(s, now);
+    return;
+  }
+  unsigned long a = 0, b = 0, c = 0, d = 0;
+  char route = 0;
+  int end = 0;
+  if (sscanf(s, "<CFG:%lu:%lu:%lu:%lu>%n", &a, &b, &c, &d, &end) == 4 && end == int(strlen(s))) {
+    if (sorter.armed || a < 1 || a > 8 || b > 30000 || c < 1 || c > PULSE_MAX_MS || d > 30000) {
+      sorter.trip("BAD_CONFIG");
+      return;
+    }
+    // Chua ARM: tat xung thu tay (neu co) truoc khi doi thoi gian, de khong xung nao bi keo dai.
+    sorter.stop();
+    // Bang cua app co 8 hang: hang = khoi*4 + lan (dem tu 0). Lan thu tu (lan 4) khong ton tai:
+    // van tra loi ACK de app khong phai sua, nhung KHONG luu va KHONG dung.
+    const uint8_t row = uint8_t(a - 1), block = row / 4, lane = row % 4;
+    if (lane < LANES) {
+      Timing& t = sorter.timing[block * LANES + lane];  // 0..5
+      t.wait = uint32_t(b);
+      t.pulse = uint32_t(c);
+      t.rest = uint32_t(d);
+    }
+    queueLine("<ACK_CFG:%lu>", a);
+    return;
+  }
+  end = 0;
+  if (sscanf(s, "<ARM:%lu>%n", &a, &end) == 1 && end == int(strlen(s)) && a && a <= UINT32_MAX) {
+    if (sorter.armed) {
+      if (a != sessionToken) { sorter.trip("SESSION_CONFLICT"); return; }
+    } else {
+      // Chi ARM khi da qua thoi gian on dinh va CA 6 cam bien deu trong.
+      bool clear = SorterCore3::elapsed(now, bootTime, BOOT_SETTLE_MS);
+      for (uint8_t ch = 0; ch < CHANNELS; ++ch) if (sensors[ch].stable || sensors[ch].candidate) clear = false;
+      if (!clear) { queueLine("<NACK:NOT_CLEAR>"); return; }
+      sessionToken = uint32_t(a);
+      sorter.arm();  // arm() tat het va xoa hang doi truoc khi nhan lenh
+      ageSent[0] = ageSent[1] = false;
+    }
+    lastHost = now;
+    queueLine("<ARMED:%lu>", a);
+    return;
+  }
+  end = 0;
+  if (sscanf(s, "<ITEM:%lu:%lu:%lu:%c>%n", &a, &b, &c, &route, &end) == 4 && end == int(strlen(s))) {
+    // Lan hop le la 1..3. Lan 4 (app chua ve 3 vung lan, con chia anh thanh 4 cot) co ten loi rieng.
+    if (sorter.armed && a == sessionToken && c == LANES + 1) { sorter.trip("ITEM_LANE4"); return; }
+    if (!sorter.armed || a != sessionToken || b > UINT32_MAX || c < 1 || c > LANES ||
+        !sorter.accept(uint32_t(b), uint8_t(c), route, now)) {
+      sorter.trip("ITEM_REJECTED");
+      return;
+    }
+    lastHost = now;
+    queueLine("<ACK_ITEM:%lu:%lu>", a, b);
+    return;
+  }
+  sorter.trip("BAD_COMMAND");
+}
+
+void setup() {
+  for (uint8_t ch = 0; ch < CHANNELS; ++ch) {
+    // OFF truoc khi chan thanh OUTPUT, roi ghi OFF lan nua (nhu sketch test).
+    latchOff(MOSFET_PIN[ch]);
+    pinMode(MOSFET_PIN[ch], OUTPUT);
+    digitalWrite(MOSFET_PIN[ch], MOSFET_OFF);
+    // GPIO34/35/36 khong co pull-up noi; khong de OUT cam bien tha noi.
+    pinMode(SENSOR_PIN[ch], INPUT);
+  }
+  Serial.begin(115200);
+  bootTime = millis();
+  lastHost = bootTime;
+  sorter.strict = (MISMATCH_POLICY == 'B');
+  sorter.firstMaxAge = FIRST_MAX_AGE_MS;
+  sorter.secondMaxAge = SECOND_MAX_AGE_MS;
+  sorter.firstMinAge = FIRST_MIN_AGE_MS;
+  sorter.secondMinAge = SECOND_MIN_AGE_MS;
+  sorter.noteGap = NOTE_GAP_MS;
+  sorter.silentLimit = SENSOR_SILENT_LIMIT;
+  sorter.output = setOutput;
+  sorter.event = reportEvent;
+  sorter.note = reportNote;
+  sorter.fault = reportFault;
+  sorter.stop();
+  for (uint8_t ch = 0; ch < CHANNELS; ++ch) {
+    sensors[ch].candidate = sensors[ch].stable = digitalRead(SENSOR_PIN[ch]) == SENSOR_ACTIVE;
+    sensors[ch].since = bootTime;
+  }
+  queueLine("<READY:COFFEE2>");
+  queueLine("<INFO:3LAN:%c:go H de xem lenh thu tay>", MISMATCH_POLICY);
+}
+
+void loop() {
+  uint32_t now = millis();
+  sorter.tick(now);  // tat xung het han TRUOC moi viec khac
+
+  // Chot thu hai, doc lap voi sorter_core3.h: khong cuon nao duoc co dien qua PULSE_MAX_MS.
+  // Phai doc lai dong ho: setOutput() (goi tu tick() o tren) ghi outputSince bang millis() MOI HON
+  // `now`; so voi `now` cu thi phep tru khong dau thanh so rat lon va bao PULSE_LIMIT gia.
+  const uint32_t guardNow = millis();
+  for (uint8_t ch = 0; ch < CHANNELS; ++ch) {
+    if (outputOn[ch] && SorterCore3::elapsed(guardNow, outputSince[ch], PULSE_MAX_MS + PULSE_GUARD_MS)) {
+      for (uint8_t i = 0; i < CHANNELS; ++i) digitalWrite(MOSFET_PIN[i], MOSFET_OFF);
+      sorter.trip("PULSE_LIMIT");
+    }
+  }
+  if (sorter.armed && SorterCore3::elapsed(now, lastHost, HEARTBEAT_MS)) sorter.trip("HEARTBEAT_LOST");
+
+  // Debounce khong chan loop: mot canh phat hien = mot hat.
+  for (uint8_t ch = 0; ch < CHANNELS; ++ch) {
+    SensorState& s = sensors[ch];
+    bool active = digitalRead(SENSOR_PIN[ch]) == SENSOR_ACTIVE;
+    if (active != s.candidate) { s.candidate = active; s.since = now; }
+    if (s.candidate != s.stable &&
+        SorterCore3::elapsed(now, s.since, s.candidate ? DETECT_DEBOUNCE_MS : CLEAR_DEBOUNCE_MS)) {
+      s.stable = s.candidate;
+      if (s.stable) { ++s.detections; sorter.sensor(ch, now); }  // sensor() tu bo qua khi chua ARM
+    }
+    // Dang chay ma cam bien bao CO HAT lien tuc qua lau: hat ket / cam bien bi che / day long.
+    if (SENSOR_STUCK_MS && sorter.armed && s.stable && s.candidate &&
+        SorterCore3::elapsed(now, s.since, SENSOR_STUCK_MS)) {
+      char why[24];
+      snprintf(why, sizeof why, "SENSOR_STUCK_K%uL%u", unsigned(ch / LANES + 1), unsigned(ch % LANES + 1));
+      sorter.trip(why);
+    }
+  }
+
+  // Thoi gian hat di do duoc: moi khi mot hat khop lam min / max thay doi thi bao cho app (hien trong
+  // nhat ky cua app), de dat FIRST_/SECOND_ MIN / MAX_AGE_MS. Khong in o lenh S vi mo Serial Monitor
+  // thuong lam ESP32 reset. So dong nay khong bao gio nhieu hon so hat da khop.
+  for (uint8_t k = 0; sorter.armed && k < 2; ++k) {
+    if (!sorter.ageCount[k]) continue;
+    if (ageSent[k] && sorter.ageMin[k] == ageSentMin[k] && sorter.ageMax[k] == ageSentMax[k]) continue;
+    ageSent[k] = true;
+    ageSentMin[k] = sorter.ageMin[k];
+    ageSentMax[k] = sorter.ageMax[k];
+    queueLine("<INFO:HAT_DI:K%u:min=%lu:max=%lu:n=%lu>", unsigned(k + 1), (unsigned long)sorter.ageMin[k],
+      (unsigned long)sorter.ageMax[k], (unsigned long)sorter.ageCount[k]);
+  }
+
+  uint8_t budget = 128;
+  while (budget-- && Serial.available()) {
+    char c = char(Serial.read());
+    if (c == '\r') continue;
+    if (c == '\n') {
+      rx[rxLen] = 0;
+      if (rxLen && !rxDiscard) processCommand(rx, millis());
+      rxLen = 0;
+      rxDiscard = false;
+    } else if (rxDiscard) {
+      // phan con lai cua dong qua dai: bo, khong doc thanh lenh moi
+    } else if (rxLen < sizeof(rx) - 1) {
+      rx[rxLen++] = c;
+    } else {
+      rxLen = 0;
+      rxDiscard = true;
+      sorter.trip("RX_OVERFLOW");
+    }
+  }
+
+  if (txOverflow) {
+    const bool partial = txPos != 0;
+    txHead = txCount = txPos = 0;
+    txOverflow = false;
+    if (partial) queueLine("%s", "");  // ket thuc dong dang gui do, de dong FAULT nam rieng mot dong
+    sorter.trip("TX_OVERFLOW");
+  }
+  drainTx();
+}

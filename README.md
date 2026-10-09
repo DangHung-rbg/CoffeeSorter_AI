@@ -1,17 +1,25 @@
 # Coffee Sorter AI — 4 làn, 2 khối đánh, 3 thùng
 
-Bản cập nhật theo bố trí đã chốt:
+Bố trí đang dùng (kế hoạch phân loại đổi ngày 2026-10-09: **khối 2 đánh hạt chín**):
 
 | Vị trí theo chiều hạt đi | Nhóm tách | Hạt đi tiếp |
 |---|---|---|
 | Khối 1, 4 solenoid | Xanh/vàng (chưa chín) | Chín, hạt loại, chưa chắc |
-| Khối 2, 4 solenoid | Nâu/đen và hạt AI chưa chắc | Chín |
-| Thùng cuối | Hạt chín đỏ tự rơi | Không cần solenoid |
+| Khối 2, 4 solenoid | Hạt chín đỏ | Hạt loại, chưa chắc |
+| Cuối băng | Hạt loại (nâu/đen) và hạt AI chưa chắc tự rơi | Không cần solenoid |
 
 “Làn” trong app là **4 đường song song**; “khối” là 2 vị trí đánh nối tiếp.
 Model của bạn nhận diện 5 màu, không có lớp riêng cho mọi dạng mốc, sâu, vỡ hay hư hỏng.
-Trong bản này “hạt loại” gom nâu/đen. Hạt chưa chắc được thống kê riêng và cũng vào khối 2,
-để không đưa vào thùng chín.
+Trong bản này “hạt loại” gom nâu/đen và hạt AI chưa chắc: cả hai không bị khối nào đánh và chạy tới cuối băng,
+để không đưa vào thùng chín ở khối 2. Màn hình không còn cột “Chưa chắc” riêng (mục 6).
+
+**Kế hoạch này chỉ có trong firmware máy 3 làn (mục 9, hằng số `SORT_PLAN = 'R'`).** Firmware 4 làn ở mục 4 vẫn
+chạy kế hoạch cũ: khối 2 đánh hạt nâu/đen và hạt chưa chắc, hạt chín chạy tới cuối băng. Chữ trên màn hình app
+(tiêu đề tab Giám sát, bảng đếm, dòng `AI sẵn sàng…` trong nhật ký) viết theo kế hoạch mới; nếu ESP32 đang chạy
+firmware 4 làn, firmware 3 làn chưa nạp lại, hoặc firmware 3 làn với `SORT_PLAN = 'D'`, thì máy làm theo kế hoạch
+cũ chứ không theo chữ trên màn hình. App tự nhận ra điều đó trong phiên chạy máy và đổi tiêu đề tab Giám sát thành
+cảnh báo nền đỏ `ESP32 CHẠY KẾ HOẠCH CŨ…` (mục 6); app chỉ báo, không dừng phiên. Lệnh app gửi xuống ESP32 giống
+hệt nhau ở cả hai kế hoạch.
 
 ## 1. Cài và mở trên laptop Windows
 
@@ -113,6 +121,10 @@ Báo cáo validation trong gói train không phải kiểm định băng chuyề
 ## 4. Nạp ESP32 mới
 
 > **Máy 3 làn (đã bỏ làn 4): dùng firmware và hướng dẫn ở mục 9, không nạp firmware của mục này.**
+>
+> Firmware 4 làn của mục này chạy **kế hoạch cũ**: khối 2 đánh hạt loại và hạt chưa chắc, hạt chín ra cuối băng.
+> Chữ trên màn hình app viết theo kế hoạch mới (khối 2 đánh hạt chín), nên không khớp với firmware này: khi chạy
+> với nó, tiêu đề tab Giám sát đổi thành cảnh báo đỏ `ESP32 CHẠY KẾ HOẠCH CŨ…` sau phản hồi đầu tiên của khối 2.
 
 **Code thử cảm biến→đánh cũ không tương thích app này.**
 
@@ -151,9 +163,11 @@ Thứ tự giắc MOSFET phải theo nhãn board, không suy từ màu dây. Kh�
   Đánh sớm → tăng Chờ; đánh trễ → giảm Chờ. Mặc định 100 / 80 / 300 ms chỉ để thử.
   Chọn Đánh/Nghỉ theo giới hạn xung và chu kỳ làm việc của cuộn.
 
-Laptop gửi quyết định cho **mọi hạt**, kể cả hạt chín. ESP32 ghép FIFO với cảm biến
+Laptop gửi quyết định cho **mọi hạt**, kể cả hạt không khối nào đánh (kế hoạch mới: hạt loại và hạt chưa chắc;
+kế hoạch cũ: hạt chín). ESP32 ghép FIFO với cảm biến
 khối 1 theo từng làn; hạt xanh/vàng bị tách ở khối 1 sẽ không vào danh sách khối 2.
-Hạt còn lại được ghép với cảm biến khối 2, loại nâu/đen/chưa chắc mới kích solenoid.
+Hạt còn lại được ghép với cảm biến khối 2; firmware 4 làn (kế hoạch cũ) chỉ kích solenoid khối 2 cho hạt
+nâu/đen/chưa chắc, còn firmware 3 làn của mục 9 mặc định chỉ kích cho hạt chín.
 Firmware có giới hạn hàng đợi, thời gian chờ hạt, kiểm tra xung chồng nhau và heartbeat.
 Nếu không khớp/thất lạc hạt/hết thời gian thì tắt tất cả solenoid và hủy hàng đợi.
 App dừng phiên; không tự nối lại hàng đợi cũ sau rút USB/reset ESP32.
@@ -173,8 +187,25 @@ thứ tự ở khối 2 có thể lệch; cần hiệu chỉnh cơ khí và th�
 - Mỗi hạt qua vạch camera lưu thời gian, ID, làn, màu, nhóm, xác suất và trạng thái lệnh.
   Với classifier 3 nhóm, ô màu chỉ là green / red / brown ghi thay cho nhóm (xem mục 2).
 - Lịch sử: tìm theo tên/ngày, xem tổng ba nhóm và từng làn, xuất CSV UTF-8 cho Excel.
-- “Hạt loại” gồm nâu/đen + chưa chắc; cột “Chưa chắc” là phần nằm trong hạt loại,
-  không cộng thêm lần nữa vào tổng. Các phiên xem AI ghi rõ PREVIEW, không giả là máy đã tách.
+- Màn hình đếm ba nhóm theo thứ tự hạt rời băng: xanh/vàng (khối 1), chín (khối 2), hạt loại (cuối băng).
+  “Hạt loại” gồm nâu/đen + hạt AI chưa chắc; không còn cột hay dòng “Chưa chắc” riêng. SQLite và file CSV vẫn
+  ghi riêng từng hạt ở cột `route`: `U` xanh/vàng, `R` chín, `D` nâu/đen, `X` chưa chắc, nên phiên cũ vẫn mở và
+  xuất được như trước.
+- Số đếm là theo nhóm AI tại vạch, không theo thùng: phiên chạy trước khi nạp firmware “khối 2 đánh hạt chín”
+  thì hạt chín rơi ở cuối băng, hạt loại và hạt chưa chắc rơi ở khối 2. Chọn một phiên trong Lịch sử: dưới số
+  đếm từng làn có thêm một câu đọc từ trạng thái lệnh đã lưu, `Khối 2 đã đánh N hạt chín…` hoặc
+  `Phiên này chạy KẾ HOẠCH CŨ: khối 2 đã đánh N hạt loại…` (phiên xem AI và phiên chưa có phản hồi của khối 2
+  thì không có câu này).
+- **App tự đối chiếu kế hoạch của ESP32 với chữ trên màn hình.** Chữ trên màn hình viết theo kế hoạch “khối 2 đánh
+  hạt chín”. Trong mỗi phiên chạy máy, app đọc dòng `<INFO:3LAN:…>` của firmware 3 làn (in lúc khởi động và ngay
+  sau mỗi lần ARM); với firmware không in dòng đó (bản 4 làn, bản 3 làn trước 2026-10-09 khi bo không reset) app
+  suy ra từ phản hồi đầu tiên của khối 2. Khớp: nhật ký có một dòng `ESP32 chạy kế hoạch KHỐI 2 ĐÁNH HẠT CHÍN,
+  khớp với màn hình (…)`. Không khớp: tiêu đề tab Giám sát đổi thành nền đỏ `ESP32 CHẠY KẾ HOẠCH CŨ: … KHỐI 2: HẠT
+  LOẠI → CUỐI BĂNG: HẠT CHÍN`, chú thích ¹ đổi theo, nhật ký có dòng `CẢNH BÁO: ESP32 đang chạy KẾ HOẠCH CŨ (…)`.
+  App **chỉ báo, không dừng phiên** (kế hoạch cũ vẫn chạy được, lệnh gửi xuống giống nhau); tiêu đề đỏ ở nguyên tới
+  lần BẮT ĐẦU sau. Thấy tiêu đề đỏ: thùng ở khối 2 đang nhận hạt loại; nạp lại firmware hoặc đặt thùng theo kế
+  hoạch cũ.
+  Các phiên xem AI ghi rõ PREVIEW, không giả là máy đã tách.
 - Số lượng là **AI đếm tại vạch**. `ACT` chỉ xác nhận GPIO được kích;
   `PASS` chỉ xác nhận cảm biến và quyết định đi tiếp; không xác nhận hạt vào đúng thùng.
 - ACK bị mất được gửi lại cùng seq, firmware không tạo thêm hạt trùng.
@@ -264,10 +295,33 @@ dòng `LƯU Ý: chưa ghi được mã kiểm tra…`.
 
 ## 9. Firmware cho máy 3 làn (`firmware/CoffeeSorter_ESP32_3Lan`)
 
-Dành cho máy **2 khối × 3 làn** (đã bỏ làn 4 ở cả hai khối), ESP32 classic / WROOM-32. App **không phải sửa**:
-giao thức COFFEE2 giống hệt bản 4 làn ở mục 4 (app vẫn gửi 8 hàng thời gian và nhận đủ 8 xác nhận; hàng 4 và 8
-là của làn 4, firmware nhận rồi bỏ). Khối 1 đánh hạt xanh (U); khối 2 đánh hạt loại (D) và hạt chưa chắc (X);
-hạt chín (R) không bao giờ bị đánh. Ba làn chạy độc lập.
+Dành cho máy **2 khối × 3 làn** (đã bỏ làn 4 ở cả hai khối), ESP32 classic / WROOM-32. **Giao thức không đổi** (ở app chỉ
+chữ trên màn hình đổi theo kế hoạch phân loại): COFFEE2 giống hệt bản 4 làn ở mục 4 (app vẫn gửi 8 hàng thời gian và nhận đủ 8 xác nhận; hàng 4 và 8
+là của làn 4, firmware nhận rồi bỏ). Ba làn chạy độc lập.
+
+**Kế hoạch phân loại.** Hằng số `SORT_PLAN` ở đầu file `.ino` (mục 2 của file), sửa một ký tự rồi nạp lại:
+- `'R'` (mặc định, từ 2026-10-09): khối 1 đánh hạt xanh (U); **khối 2 đánh hạt chín (R)**; hạt loại (D), hạt chưa
+  chắc (X) và hạt AI không gửi lệnh không bị khối nào đánh, chạy tới **cuối băng**. Khối 2 chỉ đánh khi AI đã gửi
+  lệnh R cho hạt đó. Đặt thùng: khối 1 = hạt xanh, khối 2 = hạt chín, cuối băng = hạt loại.
+- `'D'` (kế hoạch cũ): khối 1 đánh hạt xanh (U); khối 2 đánh hạt loại (D) và hạt chưa chắc (X); hạt chín (R)
+  không bao giờ bị đánh, chạy tới cuối băng. Đặt thùng: khối 1 = hạt xanh, khối 2 = hạt loại, cuối băng = hạt chín.
+
+Bo đang chạy kế hoạch nào: dòng `<INFO:3LAN:A:KHOI2_DANH_CHIN:…>` (kế hoạch `'D'`: `…KHOI2_DANH_LOAI…`) lúc khởi
+động; dòng `<INFO:3LAN:A:KHOI2_DANH_CHIN>` **ngay sau mỗi lần app ARM** (đầu mỗi phiên, kể cả khi bo không reset lúc
+app mở cổng); và dòng thứ hai của lệnh `S`. Hai dòng `INFO` có trong nhật ký của app, và app đọc chúng để đối chiếu
+với chữ trên màn hình (mục 6: tiêu đề đỏ khi bo chạy kế hoạch cũ). Phần còn lại của mục này viết cho kế hoạch `'R'`;
+chỗ nào `'D'` khác thì ghi trong ngoặc.
+
+| Hạt (kế hoạch `'R'`) | Rơi ở đâu |
+|---|---|
+| U xanh/vàng | Khối 1 |
+| R chín | Khối 2 |
+| D hạt loại, X chưa chắc | Cuối băng |
+| Hạt AI không gửi lệnh (AI sót) | Cuối băng |
+| U mà khối 1 bỏ phát vì solenoid còn bận (`SKIP`) | Cuối băng: khối 2 **không** đánh nó như hạt chín |
+| R mà khối 2 bỏ phát vì solenoid còn bận (`SKIP`) | Cuối băng: mất một hạt chín sang phía hạt loại |
+| Hạt bị solenoid đánh hụt | Đi tiếp như hạt không có lệnh: cuối băng, trừ khi nó lấy nhầm lệnh R của hạt đi sau (xem "Thời gian hạt đi"). Hạt **xanh** bị khối 1 đánh hụt mà có hạt chín đi sát sau thì bị khối 2 đánh vào thùng hạt chín, **kể cả khi đã đặt MIN / MAX** |
+
 **Không nạp bản 4 làn của mục 4 cho máy này**: bản đó đọc GPIO25/39 (nay bỏ trống) và kích GPIO23/17.
 
 **Hai việc phải làm trước khi chạy hạt thật:**
@@ -299,10 +353,10 @@ trong app vẫn có 8 hàng: sáu hàng ở bảng trên ghi đúng chân của 
 `sorter_core3.h` trong cùng thư mục. Tools → Board → **ESP32 Dev Module**, các mục khác trong Tools **để mặc
 định**, chọn đúng cổng COM, bấm Upload. Không thấy cổng COM: cài driver USB của board (CP210x hoặc CH340). IDE
 đứng ở `Connecting....`: giữ nút BOOT trên board tới khi bắt đầu ghi. Mở Serial Monitor (115200, Newline) sẽ thấy
-`<READY:COFFEE2>` và `<INFO:3LAN:A:…>`; hai dòng này chỉ in một lần lúc khởi động, không thấy thì bấm nút EN hoặc
+`<READY:COFFEE2>` và `<INFO:3LAN:A:KHOI2_DANH_CHIN:…>`; hai dòng này chỉ in một lần lúc khởi động, không thấy thì bấm nút EN hoặc
 gõ `H`. **Đóng Serial Monitor trước khi chạy app.**
 Trên laptop này bản firmware biên dịch và liên kết xong khi dựng đúng như Arduino IDE (ESP32 Dev Module, mọi mục
-Tools mặc định): 313416 byte flash (23 %), 28516 byte RAM (8 %), không cảnh báo. Nếu IDE báo
+Tools mặc định): 314084 byte flash (23 %), 28516 byte RAM (8 %), không cảnh báo (cả với `SORT_PLAN = 'D'`). Nếu IDE báo
 `An Application Control policy has blocked this file` thì một trong ba điều sau đã xảy ra: có mục Tools bị đổi
 khỏi mặc định, gói esp32 đã được cập nhật khỏi 3.3.10, hoặc IDE không được dùng hơn 30 ngày (IDE xóa bản core
 dựng sẵn và Windows chặn công cụ dựng lại nó). Đặt các mục Tools về mặc định, hoặc biên dịch trên máy tính khác.
@@ -318,12 +372,17 @@ bỏ qua và máy trả lời `App dang ket noi: bo qua lenh thu tay.`
 | `H` | Hướng dẫn |
 | `X` hoặc `OFF` | Tắt cả 6 solenoid ngay |
 
+Dòng thứ hai của `S` nói kế hoạch đang chạy:
+`KE HOACH R: khoi 1 danh hat XANH | khoi 2 danh hat CHIN | cuoi bang: hat LOAI`
+(hạt AI chưa chắc và hạt AI không gửi lệnh cũng chạy tới cuối băng, tính chung vào hạt loại).
 Khác sketch thử: không có chế độ `ON` (cảm biến → solenoid) và không có dòng `MON` mỗi 250 ms; xem cảm biến bằng `S`.
 
 **Chính sách khi hạt và lệnh AI không khớp.** Hằng số `MISMATCH_POLICY` ở đầu file `.ino`, sửa rồi nạp lại:
-- `'A'` (mặc định): máy **chạy tiếp**. Hạt tới cảm biến mà AI không gửi lệnh: khối 1 không đánh, khối 2 đánh như hạt
-  chưa chắc, để hạt lạ không lẫn vào hạt chín. Vì vậy khi phiên đang chạy, **bất cứ thứ gì đi qua cảm biến khối 2
-  mà không có lệnh AI đều bị đánh, kể cả bàn tay**.
+- `'A'` (mặc định): máy **chạy tiếp**. Hạt tới cảm biến mà AI không gửi lệnh: khối 1 không đánh, **khối 2 cũng
+  không đánh**; hạt lạ chạy tới cuối băng cùng hạt loại, nên không lẫn vào hạt chín (hạt chín nay gom ở khối 2).
+  (`'D'`: khối 2 đánh hạt lạ như hạt chưa chắc.) Khi phiên đang chạy **không đưa tay hay vật lạ qua cảm biến**: vật
+  đi qua cảm biến khối 2 lấy lệnh đang chờ cũ nhất của làn đó, và nếu đó là lệnh hạt chín thì solenoid đánh.
+  (`'D'`: bất cứ thứ gì đi qua cảm biến khối 2 mà không có lệnh AI đều bị đánh, kể cả bàn tay.)
 - `'B'`: như bản 4 làn. Gặp các trường hợp đó thì `<FAULT:…>`, tắt hết, app dừng phiên.
 
 Chính sách A **không bỏ qua cảm biến hỏng**. Hai giới hạn (cũng ở đầu file `.ino`, đặt 0 để tắt) vẫn tắt hết và
@@ -331,7 +390,8 @@ dừng phiên:
 - `SENSOR_SILENT_LIMIT` (mặc định 5): 5 lệnh **liên tiếp** hết hạn ở cùng một cảm biến mà cảm biến đó không thấy
   hạt nào → `<FAULT:SENSOR_SILENT_KxLy>` (K = khối, L = làn). Nguyên nhân: cảm biến hỏng, lệch, tuột dây; vùng làn
   trong app vẽ sai; với khối 2 còn có thể do cảm biến khối 1 báo giả. Nếu tắt giới hạn này, cảm biến khối 2 hỏng
-  sẽ để mọi hạt loại của làn đó chạy vào hạt chín mà máy không báo gì.
+  sẽ để mọi hạt chín của làn đó chạy ra cuối băng mà máy không báo gì (`'D'`: mọi hạt loại của làn đó chạy vào
+  hạt chín).
 - `SENSOR_STUCK_MS` (mặc định 3000): khi phiên đang chạy, một cảm biến báo có hạt liên tục quá 3 giây (hạt kẹt,
   cảm biến bị che, dây lỏng) → `<FAULT:SENSOR_STUCK_KxLy>`.
 
@@ -339,23 +399,32 @@ Dòng firmware gửi thêm ở chính sách A (hiện trong nhật ký của app
 
 | Dòng | Nghĩa | Máy làm gì |
 |---|---|---|
-| `<NOTE:NOITEM:1:làn:n>` | Cảm biến khối 1 thấy hạt, không có lệnh AI nào đang chờ | Không đánh; ghi nhớ để khối 2 đánh |
-| `<NOTE:NOITEM:2:làn:n>` | Cảm biến khối 2 thấy hạt, không có gì đang chờ (hạt AI sót, hạt khối 1 đánh hụt…) | Khối 2 đánh |
+| `<NOTE:NOITEM:1:làn:n>` | Cảm biến khối 1 thấy hạt, không có lệnh AI nào đang chờ | Không đánh; ghi nhớ một mục "hạt lạ" để giữ đúng thứ tự ở khối 2, khối 2 **không đánh** nó (`'D'`: khối 2 đánh) |
+| `<NOTE:NOITEM:2:làn:n>` | Cảm biến khối 2 thấy hạt, không có gì đang chờ (hạt AI sót, hạt khối 1 đánh hụt…) | **Không đánh**, hạt chạy tới cuối băng (`'D'`: khối 2 đánh) |
 | `<NOTE:EARLY:khối:làn:n>` | Chỉ có lệnh còn quá mới so với `…_MIN_AGE_MS` nên không thể là của hạt này | Như NOITEM; lệnh đó vẫn chờ đúng hạt của nó |
-| `<NOTE:BUSY:2:làn:n>` | Hạt không có lệnh AI tới khối 2 lúc solenoid còn đang đánh/nghỉ | **Không đánh được, hạt chạy tới cuối băng** |
+| `<NOTE:BUSY:2:làn:n>` | Chỉ có ở `'D'`: hạt không có lệnh AI tới khối 2 lúc solenoid còn đang đánh/nghỉ | Không đánh được, hạt chạy tới cuối băng |
 | `<NOTE:EXPIRED:2:làn:n>` | Hạt lạ đã thấy ở khối 1 nhưng không tới khối 2 trong `SECOND_MAX_AGE_MS` | Bỏ mục đó |
-| `<EVENT:mã:seq:khối:SKIP>` | Hạt `seq` cần đánh nhưng solenoid chưa kịp rảnh (hai hạt cùng làn cách nhau dưới Đánh + Nghỉ) | Khối 1: hạt xanh đi tiếp và **khối 2 đánh nó** (rơi vào chỗ hạt loại, không lẫn vào hạt chín). Khối 2: **hạt chạy tới cuối băng** |
+| `<EVENT:mã:seq:khối:SKIP>` | Hạt `seq` cần đánh nhưng solenoid chưa kịp rảnh (hai hạt cùng làn cách nhau dưới Đánh + Nghỉ) | Khối 1: hạt xanh đi tiếp, **khối 2 không đánh nó** (nó không phải hạt chín) và nó chạy tới cuối băng. Khối 2: **hạt chín chạy tới cuối băng**, lẫn vào hạt loại. (`'D'`: khối 2 đánh hạt xanh còn sót; hạt loại bị bỏ phát ở khối 2 chạy vào hạt chín) |
 | `<EVENT:mã:seq:khối:EXPIRED>` | Lệnh của hạt `seq` chờ quá `FIRST_/SECOND_MAX_AGE_MS` mà hạt không tới cảm biến | Bỏ lệnh đó |
 | `<INFO:HAT_DI:K1:min=…:max=…:n=…>` | Thời gian hạt đi đo được (ms) từ lúc ESP32 nhận lệnh tới cảm biến khối 1; `n` = số hạt đã đo. Gửi mỗi khi min hoặc max thay đổi (cả hai chính sách) | Không làm gì; dùng để đặt `FIRST_MIN/MAX_AGE_MS` |
 | `<INFO:HAT_DI:K2:min=…:max=…:n=…>` | Như trên, từ cảm biến khối 1 tới cảm biến khối 2 | Dùng để đặt `SECOND_MIN/MAX_AGE_MS` |
+| `<INFO:3LAN:A:KHOI2_DANH_CHIN>` | In ngay sau `<ARMED:…>` của mỗi phiên mới (cả hai chính sách; `'D'`: `…KHOI2_DANH_LOAI`): kế hoạch bo đang chạy | Không làm gì; app đọc dòng này để đối chiếu với chữ trên màn hình |
+| `<INFO:CANH_BAO:CHUA_DAT_MIN_MAX:…>` | In sau dòng trên khi `FIRST_MIN_AGE_MS` hoặc `SECOND_MIN_AGE_MS` còn bằng 0: máy đang chạy **không có bảo vệ chống ghép nhầm** | Không làm gì. Thấy dòng này thì phải thả hạt thưa; đo và đặt MIN / MAX (xem "Thời gian hạt đi") |
 
 `n` là số lần xảy ra kể từ dòng trước; firmware gửi nhiều nhất một dòng `NOTE` mỗi 250 ms. Trong lịch sử của app,
-hạt có `SKIP` ở khối 2 hoặc `EXPIRED` kết thúc với trạng thái `unconfirmed`; hạt xanh bị `SKIP` ở khối 1 rồi được
-khối 2 đánh ghi là `block2_ACT`.
+hạt có `SKIP` (ở khối 1 hay khối 2) hoặc `EXPIRED` kết thúc với trạng thái `unconfirmed`. Hạt chín được khối 2 đánh
+ghi là `block2_ACT`; hạt loại và hạt chưa chắc đi qua khối 2 ghi `block2_PASS`. Hạt xanh bị `SKIP` ở khối 1 rồi đi
+qua khối 2: khối 2 không đánh và **không gửi dòng nào** cho nó, nên trạng thái dừng ở `block1_SKIP` và hết phiên
+thành `unconfirmed` (nó nằm ở cuối băng, không ở thùng hạt xanh, nên không được tính là đã giao đúng chỗ).
+(`'D'`: hạt xanh đó được khối 2 đánh, ghi `block2_ACT`.) App không có ô đếm số hạt chín bị bỏ phát: đếm các dòng
+`<EVENT:…:2:SKIP>` trong nhật ký / bảng `hardware_events`, hoặc so số hàng `route = R` với số hàng `block2_ACT`
+trong file CSV.
 - **Bình thường** là 1 đến 5 dòng `NOTE` trên 100 hạt. `NOTE:NOITEM` hoặc `EVENT …:EXPIRED` cho **phần lớn hạt của
-  một làn** nghĩa là vùng làn vẽ sai, camera bị xê dịch hoặc AI không thấy hạt: dừng và kiểm tra, vì khi đó mọi hạt
-  của làn ấy, kể cả hạt chín, đang bị khối 2 đánh.
-- **`SKIP` ở khối 2** nghĩa là một hạt loại đã chạy vào hạt chín. Thấy nhiều: thả hạt thưa hơn, hoặc giảm cột Nghỉ
+  một làn** nghĩa là vùng làn vẽ sai, camera bị xê dịch hoặc AI không thấy hạt: dừng và kiểm tra, vì khi đó không
+  hạt nào của làn ấy bị đánh, hạt xanh và hạt chín đều chạy ra cuối băng (`'D'`: mọi hạt của làn ấy, kể cả hạt
+  chín, bị khối 2 đánh).
+- **`SKIP` ở khối 2** nghĩa là một hạt chín đã chạy ra cuối băng, lẫn vào hạt loại (`'D'`: một hạt loại đã chạy vào
+  hạt chín). Thấy nhiều: thả hạt thưa hơn, hoặc giảm cột Nghỉ
   của hàng 5, 6, 7 trong app cho tới khi Đánh + Nghỉ ngắn hơn khoảng cách gần nhất giữa hai hạt cùng làn.
 - Thấy nhiều `EARLY`: `…_MIN_AGE_MS` đang đặt lớn hơn thời gian hạt đi thật, hoặc vạch camera / tốc độ băng đã đổi.
 
@@ -380,7 +449,9 @@ theo thứ tự trong từng làn; thứ duy nhất ngăn ghép nhầm là bốn
 lệnh thừa (AI báo hạt không có thật), một hạt AI sót, một lần cảm biến nháy hay hai hạt dính nhau là mọi hạt đi sau
 trong làn đó có thể bị xử lý lệch một hạt** (hạt này nhận quyết định của hạt kia) cho tới khi làn đó trống 8 giây
 (khối 1) / 15 giây (khối 2). Firmware không tự biết việc này và không báo gì. Chỉ đặt MIN thôi không chặn được
-lệnh thừa; phải đặt cả MAX.
+lệnh thừa; phải đặt cả MAX. Với kế hoạch `'R'`, lệch một hạt ở khối 2 nghĩa là **một hạt không chín bị đánh vào
+thùng hạt chín**: firmware chỉ bảo đảm khối 2 đánh theo một lệnh R của AI, còn lệnh đó có đúng là của hạt đang ở
+trước cảm biến hay không thì do bốn hằng số này quyết định.
 - Cho tới khi đặt xong: **thả hạt thưa** — trong một làn, hạt sau chỉ vào khi hạt trước đã qua khối 2.
 - Cách đo: chạy một phiên trong app, thả thưa vài chục hạt đủ các nhóm (không để hạt nào bị sót hay dính nhau:
   trong nhật ký không có dòng `NOTE` nào). Trong ô nhật ký của tab Giám sát, firmware in ví dụ
@@ -389,10 +460,20 @@ lệnh thừa; phải đặt cả MAX.
   khối 1 đánh không tới khối 2 nên K2 chỉ đếm hạt chín, hạt loại và hạt chưa chắc.
 - Đặt `FIRST_MIN_AGE_MS` = 70 % min và `FIRST_MAX_AGE_MS` = 130 % max của dòng K1; `SECOND_…` theo dòng K2; nạp
   lại. Khi đó lệnh thừa hết hạn trước khi hạt kế tới, và hạt bị AI sót **hầu như** không còn lấy nhầm lệnh
-  của hạt đi sau nó (vẫn nhầm nếu hạt sau bám sát hơn 30 % quãng đường).
+  của hạt đi sau nó (vẫn nhầm nếu hạt sau bám sát hơn 30 % quãng đường). Khi một trong hai MIN còn bằng 0, sau
+  mỗi lần ARM firmware in `<INFO:CANH_BAO:CHUA_DAT_MIN_MAX:…>` vào nhật ký của app; đặt xong thì dòng đó mất.
+- **Cái MIN / MAX không chặn được** (đã ghi lại bằng các phép thử `ripe_limit_*`): trong một làn, hạt không có lệnh
+  đi **trước** một hạt có lệnh, gần hơn (thời gian đi − MIN, tức khoảng 30 % quãng đường), vẫn lấy lệnh của hạt đó
+  (ví dụ quãng tới khối 1 dài 3000 ms, MIN 2100: đi trước 300 ms thì lấy nhầm, đi trước 1000 ms thì không).
+  Nặng nhất với kế hoạch `'R'`: **hạt xanh bị khối 1 đánh hụt** (firmware đã bắn nên không còn nhớ gì về nó) mà có hạt chín đi sau nó gần
+  hơn (thời gian đi khối 1 → khối 2) − `SECOND_MIN_AGE_MS` thì hạt xanh lấy lệnh R của hạt chín và bị đánh vào
+  thùng hạt chín; hạt chín thật chạy ra cuối băng. Ví dụ đoạn khối 1 → khối 2 dài 2000 ms, MIN 1400: hạt chín đi sau
+  300 ms thì hạt xanh bị đánh, đi sau 800 ms thì không. Cách chặn nằm ở máy, không ở firmware: chỉnh Chờ / Đánh của
+  hàng 1–3 cho khối 1 đánh **trúng** (thả 50 hạt xanh, không hạt nào được tới khối 2) và thả hạt thưa. Chính sách
+  `'B'` cũng không chặn được: hạt lạ gặp một lệnh đang chờ là “khớp”, không phải lỗi.
 - Đoạn thứ nhất tính từ lúc ESP32 nhận lệnh, nên nó đổi theo **vạch camera** (`Vạch camera (% chiều cao ảnh)`),
-  tốc độ AI của máy tính và tốc độ băng. Đổi một trong các thứ đó thì phải đo lại, nếu không mọi hạt thành `EARLY`
-  và bị khối 2 đánh.
+  tốc độ AI của máy tính và tốc độ băng. Đổi một trong các thứ đó thì phải đo lại, nếu không mọi hạt thành `EARLY`:
+  không hạt nào bị đánh, tất cả chạy ra cuối băng (`'D'`: tất cả bị khối 2 đánh).
 - Kiểm tra chéo bằng giờ trong bảng `hardware_events` của SQLite. Với cùng một `seq`: từ dòng
   `<ACK_ITEM:mã:seq>` tới dòng `<EVENT:mã:seq:1:…>` **đầu tiên** là đoạn thứ nhất; từ dòng `<EVENT:mã:seq:1:PASS>`
   tới dòng `<EVENT:mã:seq:2:…>` đầu tiên là đoạn thứ hai (giờ do laptop ghi, sai lệch cỡ chục ms).
@@ -408,5 +489,13 @@ file này mới được kiểm tra cú pháp, chưa chạy):
 g++ -std=c++17 -Wall -Wextra -o test_core3 tests/test_core3.cpp && ./test_core3
 g++ -std=c++17 -Wall -Wextra -Itests/arduino -o test_firmware3 tests/test_firmware3.cpp && ./test_firmware3
 ```
-**Firmware này chưa được nạp và chưa chạy trên ESP32 / băng chuyền thật.** Trước khi chạy hạt: thử tay từng kênh
-(`1`…`6`, `S`), rồi chạy app với vài hạt từng nhóm ở từng làn.
+Cả hai kế hoạch đều có trong ba file kiểm tra: các tình huống viết trước 2026-10-09 chạy ở kế hoạch `'D'` và
+không bị sửa; các hàm `ripe_*` là của kế hoạch `'R'`, trong đó ba hàm `ripe_limit_*` ghi lại các giới hạn đã biết
+(hạt không chín bị đánh vào thùng hạt chín khi thứ tự trong làn bị lệch). Trong `test_firmware3.cpp` bước 22 là
+kế hoạch `'D'`, các bước còn lại (1–21 và 23) chạy ở kế hoạch `'R'`.
+
+**Bản firmware có `SORT_PLAN` (2026-10-09) mới được biên dịch, chưa được nạp và chưa chạy trên ESP32 / băng chuyền
+thật.** Thứ tự đổi: cập nhật app trước (ba file `gui.py`, `config.py`, `video_thread.py`), rồi nạp firmware. Sau khi
+nạp: thử tay từng kênh (`1`…`6`, `S`; dòng thứ hai của `S` phải là `KE HOACH R: …`), **đổi chỗ thùng hứng** (khối 2 =
+hạt chín, cuối băng = hạt loại), bấm BẮT ĐẦU trong app và tìm dòng `ESP32 chạy kế hoạch KHỐI 2 ĐÁNH HẠT CHÍN, khớp
+với màn hình` trong nhật ký (tiêu đề đỏ = bo còn chạy kế hoạch cũ), rồi chạy vài hạt từng nhóm ở từng làn.

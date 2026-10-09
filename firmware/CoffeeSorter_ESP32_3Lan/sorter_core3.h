@@ -17,6 +17,22 @@
 // Chinh sach A van DUNG MAY khi mot cam bien "im lang" (silentLimit muc lien tiep het han ma cam
 // bien do khong thay hat nao): do la cam bien hong / lech / vung lan ve sai, khong phai AI sot hat.
 //
+// KE HOACH PHAN LOAI (bien block2HitsRipe; sketch gan tu hang so SORT_PLAN):
+//   Khoi 1 luon chi danh hat XANH (U).
+//   block2HitsRipe = true  (mac dinh, ke hoach MOI): khoi 2 CHI danh hat ma AI da bao la CHIN (R).
+//       D, X, hat khong co ITEM (hat la) va U con sot khong bi danh o dau ca -> chay toi cuoi bang.
+//       Bat bien: khoi 2 khong bao gio hen phat danh cho mot muc khong phai 'R' hoac khong co seq.
+//       GIOI HAN (khong sua duoc bang code): bat bien tren noi ve MUC trong hang doi, khong phai ve HAT.
+//       Hat va muc duoc ghep theo THU TU trong lan. Khi thu tu lech (AI sot hat, lenh thua, hai hat dinh
+//       nhau, cam bien khoi 2 bao thua mot canh, hat xanh bi khoi 1 danh hut) thi hat dang o cam bien co
+//       the nhan muc 'R' cua hat khac va bi danh vao thung hat chin. firstMinAge / secondMinAge va MaxAge
+//       thu hep viec nay; rieng hat xanh bi danh hut ma co hat chin di sau gan hon
+//       (thoi gian di khoi 1 -> khoi 2) - secondMinAge thi van bi danh nhu hat chin.
+//       Muc 'U' con sot di qua khoi 2 khong co dong EVENT nao (khong phai PASS: hat khong ve dung thung).
+//   block2HitsRipe = false (ke hoach CU): khoi 2 danh D, X, U con sot va (chinh sach A) hat la.
+//       R khong bao gio bi danh -> chay toi cuoi bang.
+//   Hai ke hoach dung chung hang doi, thoi gian, ghi chu va moi loi; chi khac o cho "khoi 2 danh ai".
+//
 // SO KENH (dem tu 0): kenh = khoi*3 + lan.
 //     0,1,2 = khoi 1 lan 1,2,3      3,4,5 = khoi 2 lan 1,2,3
 // (trung voi kenh 1..6 cua Test_6_CamBien_6_Solenoid.ino)
@@ -32,7 +48,7 @@ static constexpr uint8_t CHANNELS = 6;  // 2 khoi x 3 lan
 enum NoteKind : uint8_t {
   NOTE_NOITEM = 0,   // cam bien thay hat ma KHONG co ITEM nao dang cho
   NOTE_EARLY = 1,    // chi co ITEM con qua moi (chua du thoi gian di toi cam bien nay)
-  NOTE_BUSY = 2,     // hat khong co seq can danh nhung solenoid con ban -> KHONG danh
+  NOTE_BUSY = 2,     // (chi ke hoach cu) hat khong co seq can danh nhung solenoid con ban -> KHONG danh
   NOTE_EXPIRED = 3,  // muc khong co seq nam qua lau trong hang doi khoi 2 -> bo
   NOTE_KINDS = 4
 };
@@ -72,6 +88,8 @@ struct Actuator {
 struct SorterCore3 {
   // ---------- Cau hinh. Sketch gan trong setup() tu cac hang so o dau file .ino ----------
   bool strict = false;            // false = chinh sach A (chay tiep), true = chinh sach B (dung may)
+  bool block2HitsRipe = true;     // true = ke hoach MOI: khoi 2 chi danh hat CHIN (R)
+                                  // false = ke hoach CU: khoi 2 danh D, X, U con sot va hat la
   uint32_t firstMaxAge = 8000;    // ITEM cho cam bien khoi 1 toi da bay nhieu ms
   uint32_t secondMaxAge = 15000;  // muc cho cam bien khoi 2 toi da bay nhieu ms
   uint32_t firstMinAge = 0;       // 0 = tat. ITEM moi hon muc nay chua the la hat dang o cam bien khoi 1
@@ -283,7 +301,9 @@ struct SorterCore3 {
       const uint8_t why = q.count ? NOTE_EARLY : NOTE_NOITEM;
       if (!stage2) {
         // Khoi 1 KHONG danh hat la (khong biet no co xanh khong). Ghi mot muc 'X' khong co seq vao
-        // hang doi khoi 2, dung thu tu trong lan, de khoi 2 danh no nhu hat chua chac.
+        // hang doi khoi 2, dung thu tu trong lan: toi cam bien khoi 2, hat la lay DUNG muc nay chu
+        // khong lay nham muc cua hat di sau no. Khoi 2 xu ly muc do nhu hat chua chac:
+        // ke hoach moi KHONG danh, ke hoach cu danh.
         if (!second[lane].push({0, now, 'X'})) {
           trip("QUEUE2_FULL");
           return;
@@ -291,7 +311,13 @@ struct SorterCore3 {
         addNote(why, ch);
         return;
       }
-      // Khoi 2 danh hat la nhu hat chua chac, de no khong lan vao hat chin.
+      if (block2HitsRipe) {
+        // Ke hoach moi: khoi 2 chi danh hat AI da bao la CHIN. Hat la KHONG bi danh, chay toi cuoi
+        // bang cung hat loai. Chi ghi chu.
+        addNote(why, ch);
+        return;
+      }
+      // Ke hoach cu: khoi 2 danh hat la nhu hat chua chac, de no khong lan vao hat chin o cuoi bang.
       const ShotResult r = shoot(ch, 0, now);
       if (r == SHOT_FAULT) return;
       addNote(r == SHOT_QUEUED ? why : uint8_t(NOTE_BUSY), ch);
@@ -305,16 +331,24 @@ struct SorterCore3 {
     if (!ageCount[k] || age < ageMin[k]) ageMin[k] = age;
     if (!ageCount[k] || age > ageMax[k]) ageMax[k] = age;
     if (ageCount[k] < 0xFFFFFFFFu) ++ageCount[k];
-    // Khoi 1 chi danh U. Khoi 2 danh D va X, va ca U con sot (khoi 1 da bo phat vi solenoid ban).
-    // R khong bao gio bi danh.
-    const bool eject = stage2 ? (item.route == 'D' || item.route == 'X' || item.route == 'U')
-                              : (item.route == 'U');
+    // Khoi 1 chi danh U (ca hai ke hoach).
+    // Khoi 2, ke hoach moi: CHI danh muc 'R' co seq (= AI da gui lenh R cho hat nay). D, X, muc khong
+    //   seq (hat la) va U con sot (khoi 1 da bo phat vi solenoid ban) di qua, chay toi cuoi bang.
+    //   D, X bao PASS; U con sot khong bao gi (xem leftoverGreen ben duoi).
+    // Khoi 2, ke hoach cu: danh D, X va U con sot. R khong bao gio bi danh.
+    const bool eject = !stage2 ? (item.route == 'U')
+                     : block2HitsRipe ? (item.route == 'R' && item.seq != 0)
+                     : (item.route == 'D' || item.route == 'X' || item.route == 'U');
     if (!eject) {
       if (!stage2 && !second[lane].push({item.seq, now, item.route})) {
         trip("QUEUE2_FULL");
         return;
       }
-      if (event && item.seq) event(item.seq, stage, "PASS");
+      // Ke hoach moi, muc 'U' con sot o khoi 2 (khoi 1 da bo phat cua hat xanh nay): hat di qua va nam o cuoi
+      // bang, KHONG nam trong thung hat xanh. Khong bao PASS, de trong app lenh do dung lai o "block1_SKIP"
+      // (het phien thanh "unconfirmed") chu khong bi tinh la da giao dung cho.
+      const bool leftoverGreen = stage2 && block2HitsRipe && item.route == 'U';
+      if (event && item.seq && !leftoverGreen) event(item.seq, stage, "PASS");
       return;
     }
     const ShotResult r = shoot(ch, item.seq, now);
@@ -324,8 +358,9 @@ struct SorterCore3 {
       return;
     }
     // SHOT_SKIPPED (chi chinh sach A): solenoid con ban, hat nay KHONG bi danh o khoi nay.
-    // O khoi 1 hat di tiep: ghi vao hang doi khoi 2, giu nhom 'U' de khoi 2 danh no.
-    // O khoi 2 hat chay toi cuoi bang.
+    // O khoi 1 hat xanh di tiep: ghi vao hang doi khoi 2 va GIU nhom 'U'. Ke hoach cu: khoi 2 danh no.
+    //   Ke hoach moi: khoi 2 KHONG danh no (no khong phai hat chin) -> chay toi cuoi bang.
+    // O khoi 2 hat chay toi cuoi bang (ke hoach moi: mot hat chin lan sang phia hat loai).
     if (!stage2 && !second[lane].push({item.seq, now, item.route})) {
       trip("QUEUE2_FULL");
       return;

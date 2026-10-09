@@ -505,5 +505,493 @@ class SerialTests(unittest.TestCase):
         self.assertFalse(worker.pending)
 
 
+class SortingPlanScreenTests(unittest.TestCase):
+    """Chữ trên màn hình theo kế hoạch phân loại mới: khối 1 đánh xanh/vàng, khối 2 đánh hạt chín, hạt loại (nâu/đen
+    và hạt AI chưa chắc) chạy tới cuối băng. Không còn cột hay dòng "Chưa chắc" riêng; dữ liệu đã lưu vẫn giữ bốn
+    nhóm U, R, D, X."""
+
+    # Hạt của một phiên có đủ bốn nhóm: làn 1 = 2 U, 1 R, 1 D, 1 X; làn 2 = 3 R, 1 X; làn 3 = 1 U, 2 D, 2 X; làn 4 trống.
+    LANES = {1: "UURDX", 2: "RRRX", 3: "DDXXU"}
+
+    def _open(self, folder, db="t.sqlite3"):
+        import os
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        import gui
+
+        self.app = QApplication.instance() or QApplication([])
+        data = Path(folder)
+        with patch.object(config, "DATA_DIR", data), patch.object(config, "SETTINGS_PATH", data / "settings.json"):
+            return gui.MainWindow(db_path=data / db)
+
+    def _fill(self, store, name="Lô A", mode="PREVIEW"):
+        sid = store.start_session(name, mode, {})
+        seq = 0
+        for lane, routes in self.LANES.items():
+            for route in routes:
+                seq += 1
+                self.assertTrue(store.add_item(sid, {
+                    "seq": seq, "track_id": seq, "captured": now(), "lane": lane, "color": "red", "route": route,
+                    "confidence": 0.9, "probabilities": [0, 0, 1, 0, 0]}))
+        return sid
+
+    @staticmethod
+    def _headers(table):
+        return [table.horizontalHeaderItem(c).text() for c in range(table.columnCount())]
+
+    @staticmethod
+    def _row(table, r):
+        return [table.item(r, c).text() for c in range(table.columnCount())]
+
+    def test_uncertain_fruit_is_counted_inside_reject(self):
+        import gui
+
+        self.assertEqual(gui.shown_counts({"U": 1, "R": 2, "D": 3, "X": 4}), [1, 2, 7, 10])
+        self.assertEqual(gui.shown_counts(dict.fromkeys("UDRX", 0)), [0, 0, 0, 0])
+
+    def test_live_table_and_summary_follow_the_belt_and_have_no_uncertain_column_or_line(self):
+        from PyQt6.QtWidgets import QLabel
+
+        with tempfile.TemporaryDirectory() as folder:
+            window = self._open(folder)
+            try:
+                window.session_id = self._fill(window.store)
+                window._update_stats()
+                # Thứ tự cột = thứ tự hạt rời băng: khối 1 (xanh/vàng), khối 2 (chín), cuối băng (hạt loại).
+                self.assertEqual(self._headers(window.stats_table), ["Xanh/vàng", "Chín", "Hạt loại¹", "Tổng"])
+                self.assertEqual([self._row(window.stats_table, r) for r in range(4)],
+                                 [["2", "1", "2", "5"], ["0", "3", "1", "4"], ["1", "0", "4", "5"], ["0", "0", "0", "0"]])
+                # 14 hạt: 3 xanh/vàng, 4 chín, 7 hạt loại (3 nâu/đen + 4 chưa chắc). Không có dòng "Chưa chắc".
+                self.assertEqual(window.summary.text(),
+                                 "Tổng: 14\nXanh/vàng: 3 (21.4%)\nChín: 4 (28.6%)\nHạt loại: 7 (50.0%)")
+                texts = [label.text() for label in window.findChildren(QLabel)]
+                self.assertIn("KHỐI 1: XANH/VÀNG   →   KHỐI 2: HẠT CHÍN   →   CUỐI BĂNG: HẠT LOẠI", texts)
+                notes = [t for t in texts if t.startswith("Đếm theo AI tại vạch camera.")]
+                self.assertEqual(len(notes), 1)
+                self.assertIn("¹ Hạt loại gồm hạt nâu/đen và hạt AI chưa chắc; cả hai không bị khối nào đánh, chạy tới cuối băng.",
+                              notes[0])
+                # Không màn hình nào còn nói kế hoạch cũ (khối 2 tách hạt loại, hạt chín ở cuối băng).
+                shown = "\n".join(texts + self._headers(window.stats_table) + self._headers(window.history)
+                                  + [window.hardware_box.title()])
+                for old in ("KHỐI 2: HẠT LOẠI", "CUỐI: HẠT CHÍN", "tách ở khối 2", "Chưa chắc¹", "Chưa chắc:"):
+                    self.assertNotIn(old, shown)
+                # Hộp cấu hình ESP32 chỉ có chân và thời gian: không nói kế hoạch (firmware 4 làn chạy kế hoạch cũ).
+                self.assertEqual(window.hardware_box.title(), "ESP32: 4 làn × 2 khối")
+                tips = [t for t in texts if t.startswith("CHỜ tính từ lúc cảm biến")]
+                self.assertEqual(len(tips), 1)
+                self.assertIn("Hạt nâu/đen và hạt AI chưa chắc được gom vào hạt loại; model", tips[0])
+                # Phiên chưa có hạt nào: bảng và dòng tổng không lỗi chia cho 0.
+                window.session_id = window.store.start_session("Trống", "PREVIEW", {})
+                window._update_stats()
+                self.assertEqual(window.summary.text(), "Tổng: 0\nXanh/vàng: 0 (0%)\nChín: 0 (0%)\nHạt loại: 0 (0%)")
+                self.assertEqual(self._row(window.stats_table, 0), ["0", "0", "0", "0"])
+            finally:
+                window.session_id = None
+                window.store.close()
+
+    def test_history_table_detail_and_note_use_the_same_three_groups(self):
+        with tempfile.TemporaryDirectory() as folder:
+            window = self._open(folder)
+            try:
+                sid = self._fill(window.store, "Lô A", "HARDWARE")
+                window.store.end_session(sid, "STOPPED")
+                window.refresh_history()
+                self.assertEqual(self._headers(window.history),
+                                 ["ID", "Tên phiên", "Bắt đầu", "Chế độ", "Xanh/vàng", "Chín", "Hạt loại¹", "Tổng", "Trạng thái"])
+                row = self._row(window.history, 0)
+                self.assertEqual(row[:2] + row[3:], [str(sid), "Lô A", "Chạy máy", "3", "4", "7", "14", "Đã dừng"])
+                window.history.selectRow(0)
+                self.assertEqual(window.detail.text(),
+                                 "Làn 1: xanh/vàng 2, chín 1, loại 2 | Làn 2: xanh/vàng 0, chín 3, loại 1 | "
+                                 "Làn 3: xanh/vàng 1, chín 0, loại 4 | Làn 4: xanh/vàng 0, chín 0, loại 0")
+                # Một ghi chú ngắn trên màn hình nói hạt chưa chắc nằm ở đâu và file CSV còn giữ gì.
+                note = window.history_note.text()
+                self.assertTrue(note.startswith("¹ Hạt loại gồm hạt nâu/đen và hạt AI chưa chắc"))
+                self.assertIn("U = xanh/vàng, R = chín, D = nâu/đen, X = chưa chắc", note)
+                # Dữ liệu đã lưu và file CSV không đổi: vẫn bốn nhóm, cột như trước.
+                self.assertEqual({lane: row for lane, row in window.store.stats(sid).items()},
+                                 {1: {"U": 2, "D": 1, "R": 1, "X": 1}, 2: {"U": 0, "D": 0, "R": 3, "X": 1},
+                                  3: {"U": 1, "D": 2, "R": 0, "X": 2}, 4: dict.fromkeys("UDRX", 0)})
+                path = Path(folder) / "out.csv"
+                self.assertEqual(window.store.export_csv(sid, path), 14)
+                with path.open(encoding="utf-8-sig", newline="") as f:
+                    reader = csv.DictReader(f)
+                    exported = list(reader)
+                self.assertEqual(reader.fieldnames, ["name", "started", "session_id", "seq", "captured", "track_id", "lane",
+                                                     "color", "route", "confidence", "delivery", "probabilities"])
+                self.assertEqual("".join(r["route"] for r in exported), "UURDXRRRXDDXXU")
+            finally:
+                window.store.close()
+
+    def test_a_session_stored_before_the_plan_change_still_opens_with_sensible_numbers(self):
+        import sqlite3
+
+        # Cơ sở dữ liệu do bản app trước tạo ra (cùng lược đồ), với trạng thái lệnh của kế hoạch cũ: hạt loại và hạt
+        # chưa chắc được khối 2 đánh (block2_ACT), hạt chín đi qua khối 2 (block2_PASS).
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "old.sqlite3"
+            db = sqlite3.connect(path)
+            db.executescript("""
+            CREATE TABLE sessions(id INTEGER PRIMARY KEY,name TEXT NOT NULL,started TEXT NOT NULL,ended TEXT,mode TEXT NOT NULL,status TEXT NOT NULL,settings TEXT NOT NULL);
+            CREATE TABLE items(session_id INTEGER NOT NULL REFERENCES sessions(id),seq INTEGER NOT NULL,captured TEXT NOT NULL,track_id INTEGER NOT NULL,lane INTEGER NOT NULL,color TEXT NOT NULL,route TEXT NOT NULL,confidence REAL NOT NULL,probabilities TEXT NOT NULL,delivery TEXT NOT NULL DEFAULT 'preview',UNIQUE(session_id,seq),UNIQUE(session_id,track_id));
+            CREATE TABLE hardware_events(id INTEGER PRIMARY KEY,session_id INTEGER REFERENCES sessions(id),recorded TEXT NOT NULL,message TEXT NOT NULL);
+            INSERT INTO sessions VALUES(7,'Lô cũ','2026-10-08T09:00:00.000+07:00','2026-10-08T09:05:00.000+07:00','HARDWARE','STOPPED','{}');
+            """)
+            old = [(1, 1, "green", "U", "block1_ACT"), (2, 1, "brown", "D", "block2_ACT"), (3, 1, "red", "R", "block2_PASS"),
+                   (4, 2, "red", "X", "block2_ACT"), (5, 2, "red", "R", "block2_PASS"), (6, 3, "black", "D", "unconfirmed")]
+            db.executemany(
+                "INSERT INTO items VALUES(7,?,'2026-10-08T09:01:00.000+07:00',?,?,?,?,0.9,'[0, 0, 1, 0, 0]',?)",
+                [(seq, seq, lane, color, route, delivery) for seq, lane, color, route, delivery in old])
+            db.commit()
+            db.close()
+            window = self._open(folder, "old.sqlite3")
+            try:
+                self.assertEqual(window.history.rowCount(), 1)
+                # 6 hạt: 1 xanh/vàng, 2 chín, 3 hạt loại (2 nâu/đen + 1 chưa chắc).
+                self.assertEqual(self._row(window.history, 0),
+                                 ["7", "Lô cũ", "2026-10-08T09:00:00.000+07:00", "Chạy máy", "1", "2", "3", "6", "Đã dừng"])
+                window.history.selectRow(0)
+                self.assertEqual(window.detail.text(),
+                                 "Làn 1: xanh/vàng 1, chín 1, loại 1 | Làn 2: xanh/vàng 0, chín 1, loại 1 | "
+                                 "Làn 3: xanh/vàng 0, chín 0, loại 1 | Làn 4: xanh/vàng 0, chín 0, loại 0\n"
+                                 "Phiên này chạy KẾ HOẠCH CŨ: khối 2 đã đánh 2 hạt loại (nâu/đen và chưa chắc), "
+                                 "hạt chín chạy tới cuối băng.")
+                # Ghi chú trên màn hình nói rõ số đếm là theo nhóm AI, và phiên cũ thì hạt rơi ở đâu.
+                self.assertIn("phiên chạy trước khi nạp firmware", window.history_note.text())
+                # Mở lại không sửa gì trong dữ liệu cũ: nhóm và trạng thái lệnh còn nguyên.
+                stored = [tuple(r) for r in window.store.db.execute("SELECT seq,lane,color,route,delivery FROM items ORDER BY seq")]
+                self.assertEqual(stored, old)
+                self.assertEqual(window.store.sessions()[0]["status"], "STOPPED")
+                out = Path(folder) / "old.csv"
+                self.assertEqual(window.store.export_csv(7, out), 6)
+                with out.open(encoding="utf-8-sig", newline="") as f:
+                    self.assertEqual([(r["route"], r["delivery"]) for r in csv.DictReader(f)],
+                                     [(route, delivery) for _, _, _, route, delivery in old])
+            finally:
+                window.store.close()
+
+    def test_ready_line_in_the_log_names_where_each_group_leaves_the_belt(self):
+        import video_thread
+
+        class Camera:
+            backend = "giả"
+
+            def __init__(self, source, cancel):
+                self.cancel = cancel
+
+            def start(self):
+                pass
+
+            def take(self, after, timeout):
+                if after:
+                    self.cancel.set()
+                    return None
+                return 1, np.zeros((100, 400, 3), np.uint8), 100.0
+
+            def check(self):
+                pass
+
+            def close(self):
+                pass
+
+        class FakeAI:
+            device = "giả"
+
+            def __init__(self, *args):
+                pass
+
+            def detect(self, frame):
+                return []
+
+            def classify(self, crops):
+                return []
+
+        worker = VideoAIThread(dict(config.DEFAULTS, camera="0"))
+        logged = []
+        worker.log_signal.connect(logged.append)
+        with patch.object(video_thread, "LatestCamera", Camera), patch.object(video_thread, "CoffeeAI", FakeAI):
+            worker.run()
+        ready = [line for line in logged if line.startswith("AI sẵn sàng")]
+        self.assertEqual(ready, ["AI sẵn sàng: xanh/vàng → khối 1; đỏ (chín) → khối 2; nâu/đen và chưa chắc → cuối băng."])
+
+
+class BoardPlanCheckTests(unittest.TestCase):
+    """Chữ trên màn hình viết theo kế hoạch "khối 2 đánh hạt chín". Bo ESP32 có thể vẫn chạy kế hoạch cũ (chưa nạp lại
+    firmware, SORT_PLAN = 'D', firmware 4 làn). App phải tự nhận ra và không gọi sai tên thùng; chỉ báo, không dừng phiên."""
+
+    _open = SortingPlanScreenTests._open
+    _fill = SortingPlanScreenTests._fill
+    LANES = SortingPlanScreenTests.LANES
+    NEW_BOOT = "<INFO:3LAN:A:KHOI2_DANH_CHIN:go H de xem lenh thu tay>"
+    NEW_ARM = "<INFO:3LAN:A:KHOI2_DANH_CHIN>"
+    OLD_PLAN_BOOT = "<INFO:3LAN:A:KHOI2_DANH_LOAI:go H de xem lenh thu tay>"
+    YESTERDAY_BOOT = "<INFO:3LAN:A:go H de xem lenh thu tay>"
+
+    @staticmethod
+    def _log(window):
+        return window.log_view.toPlainText().splitlines()
+
+    def _session(self, window):
+        window.session_id = self._fill(window.store, "Lô máy", "HARDWARE")
+        return window.session_id
+
+    def _seq(self, window, route):
+        return window.store.db.execute(
+            "SELECT MIN(seq) FROM items WHERE session_id=? AND route=?", (window.session_id, route)).fetchone()[0]
+
+    def test_info_line_of_the_firmware_tells_the_plan(self):
+        import gui
+
+        self.assertEqual(gui.board_plan_from_info(self.NEW_BOOT), "R")
+        self.assertEqual(gui.board_plan_from_info(self.NEW_ARM), "R")          # dòng in sau mỗi lần ARM
+        self.assertEqual(gui.board_plan_from_info("<INFO:3LAN:B:KHOI2_DANH_CHIN>"), "R")
+        self.assertEqual(gui.board_plan_from_info(self.OLD_PLAN_BOOT), "D")    # SORT_PLAN = 'D'
+        self.assertEqual(gui.board_plan_from_info("<INFO:3LAN:A:KHOI2_DANH_LOAI>"), "D")
+        self.assertEqual(gui.board_plan_from_info(self.YESTERDAY_BOOT), "D")   # firmware trước 09/10: không ghi kế hoạch
+        for other in ("<INFO:HAT_DI:K1:min=2900:max=3100:n=4>", "<INFO:CANH_BAO:CHUA_DAT_MIN_MAX:KHOI2_DANH_CHIN>",
+                      "<READY:COFFEE2>", "<ARMED:5>", "KE HOACH R: khoi 1 danh hat XANH", ""):
+            self.assertIsNone(gui.board_plan_from_info(other), other)
+
+    def test_one_block2_report_tells_the_plan_for_every_group(self):
+        import gui
+
+        # Kế hoạch "R": khối 2 hẹn phát (WAIT / ACT / SKIP) chỉ cho lệnh R, lệnh khác PASS. Kế hoạch cũ: ngược lại.
+        expected = {
+            ("R", "WAIT"): "R", ("R", "ACT"): "R", ("R", "SKIP"): "R", ("R", "PASS"): "D",
+            ("D", "WAIT"): "D", ("D", "ACT"): "D", ("D", "SKIP"): "D", ("D", "PASS"): "R",
+            ("X", "WAIT"): "D", ("X", "ACT"): "D", ("X", "SKIP"): "D", ("X", "PASS"): "R",
+            ("U", "WAIT"): "D", ("U", "ACT"): "D", ("U", "SKIP"): "D", ("U", "PASS"): "R",
+        }
+        for (route, action), plan in expected.items():
+            self.assertEqual(gui.board_plan_from_event(route, "block2_" + action), plan, (route, action))
+        for route in "URDX":
+            for silent in ("block1_PASS", "block1_WAIT", "block1_ACT", "block1_SKIP", "block1_EXPIRED",
+                           "block2_EXPIRED", "accepted", "pending", "preview", "unconfirmed"):
+                self.assertIsNone(gui.board_plan_from_event(route, silent), (route, silent))
+
+    def test_old_plan_board_turns_title_and_footnote_into_a_warning_without_stopping(self):
+        import gui
+
+        for line in (self.YESTERDAY_BOOT, self.OLD_PLAN_BOOT):
+            with self.subTest(line=line), tempfile.TemporaryDirectory() as folder:
+                window = self._open(folder)
+                try:
+                    sid = self._session(window)
+                    window.on_response("<READY:COFFEE2>")
+                    self.assertEqual(window.plan_title.text(), gui.PLAN_TITLE)
+                    window.on_response(line)
+                    self.assertEqual(window.plan_title.text(),
+                                     "ESP32 CHẠY KẾ HOẠCH CŨ:  KHỐI 1: XANH/VÀNG   →   KHỐI 2: HẠT LOẠI   →   CUỐI BĂNG: HẠT CHÍN")
+                    self.assertIn("background:#bb3333", window.plan_title.styleSheet())
+                    note = window.plan_note.text()
+                    self.assertIn("ESP32 ĐANG CHẠY KẾ HOẠCH CŨ: khối 2 đánh cả hai, hạt chín chạy tới cuối băng.", note)
+                    self.assertNotIn("không bị khối nào đánh", note)
+                    self.assertTrue(note.startswith("Đếm theo AI tại vạch camera."))
+                    self.assertIn("Làm trống băng trước khi chạy lại", note)
+                    log = self._log(window)
+                    # Dòng của ESP32 vẫn hiện nguyên văn, ngay sau đó là MỘT dòng cảnh báo bằng chữ.
+                    self.assertEqual(log[1], line)
+                    self.assertTrue(log[2].startswith("CẢNH BÁO: ESP32 đang chạy KẾ HOẠCH CŨ (ESP32 tự báo)"), log[2])
+                    self.assertIn("nạp firmware 3 làn mới (SORT_PLAN = 'R')", log[2])
+                    window.on_response(line)
+                    window.on_delivery(self._seq(window, "D"), "block2_ACT")
+                    self.assertEqual(sum(l.startswith("CẢNH BÁO") for l in self._log(window)), 1)
+                    # Chỉ báo: phiên không bị dừng, dòng của ESP32 vẫn được lưu, trạng thái lệnh vẫn được ghi.
+                    self.assertFalse(window.stopping)
+                    self.assertEqual(window.session_id, sid)
+                    self.assertFalse(any(l.startswith("LỖI") for l in self._log(window)))
+                    stored = [r[0] for r in window.store.db.execute(
+                        "SELECT message FROM hardware_events WHERE session_id=? ORDER BY id", (sid,))]
+                    self.assertEqual(stored, ["<READY:COFFEE2>", line, line])
+                    self.assertEqual(window.store.db.execute(
+                        "SELECT delivery FROM items WHERE session_id=? AND seq=?", (sid, self._seq(window, "D"))).fetchone()[0],
+                        "block2_ACT")
+                finally:
+                    window.session_id = None
+                    window.store.close()
+
+    def test_new_plan_board_is_confirmed_once_and_the_screen_stays_as_it_is(self):
+        import gui
+
+        with tempfile.TemporaryDirectory() as folder:
+            window = self._open(folder)
+            try:
+                self._session(window)
+                window.on_response(self.NEW_BOOT)
+                window.on_response("<ARMED:77>")
+                window.on_response(self.NEW_ARM)   # in lại sau ARM: không báo lần hai
+                warning = "<INFO:CANH_BAO:CHUA_DAT_MIN_MAX:hat co the bi danh nham thung, xem dau file .ino>"
+                window.on_response(warning)
+                window.on_delivery(self._seq(window, "R"), "block2_WAIT")
+                log = self._log(window)
+                self.assertEqual(log, [
+                    self.NEW_BOOT,
+                    "ESP32 chạy kế hoạch KHỐI 2 ĐÁNH HẠT CHÍN, khớp với màn hình (ESP32 tự báo).",
+                    "<ARMED:77>", self.NEW_ARM, warning])
+                self.assertEqual(window.plan_title.text(), gui.PLAN_TITLE)
+                self.assertNotIn("background", window.plan_title.styleSheet())
+                self.assertIn("cả hai không bị khối nào đánh, chạy tới cuối băng.", window.plan_note.text())
+                self.assertEqual(window.board_plan, "R")
+            finally:
+                window.session_id = None
+                window.store.close()
+
+    def test_board_that_prints_no_info_line_is_recognised_from_its_first_block2_report(self):
+        import gui
+
+        # Bo không reset khi mở cổng, hoặc firmware 4 làn: không có dòng INFO nào. (nhóm, phản hồi khối 2) -> kế hoạch.
+        cases = [("R", "block2_PASS", "D"), ("D", "block2_WAIT", "D"), ("X", "block2_ACT", "D"), ("U", "block2_SKIP", "D"),
+                 ("R", "block2_WAIT", "R"), ("D", "block2_PASS", "R"), ("X", "block2_PASS", "R")]
+        for route, status, plan in cases:
+            with self.subTest(route=route, status=status), tempfile.TemporaryDirectory() as folder:
+                window = self._open(folder)
+                try:
+                    self._session(window)
+                    seq = self._seq(window, route)
+                    for early in ("accepted", "block1_PASS", "block2_EXPIRED"):   # chưa nói gì về kế hoạch
+                        window.on_delivery(seq, early)
+                    window.on_delivery(999, "block2_ACT")                       # seq không có trong phiên: bỏ qua
+                    self.assertIsNone(window.board_plan)
+                    self.assertEqual(self._log(window), [])
+                    window.on_delivery(seq, status)
+                    self.assertEqual(window.board_plan, plan)
+                    log = self._log(window)
+                    self.assertEqual(len(log), 1)
+                    why = f"(khối 2 trả lời {status[7:]} cho lệnh nhóm {route})"
+                    if plan == "D":
+                        self.assertTrue(log[0].startswith("CẢNH BÁO: ESP32 đang chạy KẾ HOẠCH CŨ " + why), log[0])
+                        self.assertEqual(window.plan_title.text(), gui.OLD_PLAN_TITLE)
+                    else:
+                        self.assertEqual(log[0], "ESP32 chạy kế hoạch KHỐI 2 ĐÁNH HẠT CHÍN, khớp với màn hình " + why + ".")
+                        self.assertEqual(window.plan_title.text(), gui.PLAN_TITLE)
+                    self.assertEqual(window.store.db.execute(
+                        "SELECT delivery FROM items WHERE session_id=? AND seq=?", (window.session_id, seq)).fetchone()[0],
+                        status)
+                    self.assertFalse(window.stopping)
+                finally:
+                    window.session_id = None
+                    window.store.close()
+
+    def test_next_start_puts_the_normal_title_back(self):
+        import gui
+        from PyQt6.QtCore import QObject, pyqtSignal
+
+        class FakeVideo(QObject):
+            frame_ready_signal = pyqtSignal(object)
+            item_signal = pyqtSignal(dict)
+            log_signal = pyqtSignal(str)
+            fatal_signal = pyqtSignal(str)
+            camera_status_signal = pyqtSignal(bool)
+            finished = pyqtSignal()
+            fps_signal = pyqtSignal(float)
+            ready_signal = pyqtSignal()
+            live = None
+
+            def __init__(self, settings):
+                super().__init__()
+
+            def start(self):
+                pass
+
+            def stop(self):
+                pass
+
+            def isRunning(self):
+                return False
+
+            def preview_frame(self, after):
+                return None
+
+        with tempfile.TemporaryDirectory() as folder:
+            data = Path(folder)
+            window = self._open(folder)
+            try:
+                self._session(window)
+                window.on_response(self.YESTERDAY_BOOT)
+                self.assertEqual(window.plan_title.text(), gui.OLD_PLAN_TITLE)
+                # Cảnh báo ở nguyên sau khi phiên kết thúc, cho tới lần BẮT ĐẦU sau.
+                window.stopping = True
+                window._finish_stop()
+                self.assertIsNone(window.session_id)
+                self.assertEqual(window.plan_title.text(), gui.OLD_PLAN_TITLE)
+                model = data / "model.onnx"
+                model.write_bytes(b"x")
+                window.detector.setText(str(model))
+                window.classifier.setText(str(model))
+                window.camera.setText("0")
+                window.preview.setChecked(True)
+                with patch.object(config, "DATA_DIR", data), patch.object(config, "SETTINGS_PATH", data / "settings.json"), \
+                        patch.object(gui, "VideoAIThread", FakeVideo):
+                    window.start_system()
+                self.assertIsNotNone(window.session_id)
+                self.assertIsNone(window.board_plan)
+                self.assertEqual(window.plan_title.text(), gui.PLAN_TITLE)
+                self.assertEqual(window.plan_title.styleSheet(), gui.PLAN_TITLE_STYLE)
+                self.assertIn("cả hai không bị khối nào đánh, chạy tới cuối băng.", window.plan_note.text())
+                window._stop("STOPPED")
+                window._finish_stop()
+                self.assertIsNone(window.session_id)
+            finally:
+                window.session_id = None
+                window.view_timer.stop()
+                window.store.close()
+
+    def test_history_detail_says_which_group_block2_hit_in_that_session(self):
+        import gui
+
+        self.assertEqual(gui.session_plan_text([]), "")
+        self.assertEqual(gui.session_plan_text([("R", "preview", 5), ("D", "unconfirmed", 2), ("U", "block1_ACT", 3)]), "")
+        self.assertEqual(gui.session_plan_text([("R", "block2_ACT", 6), ("R", "unconfirmed", 1), ("D", "block2_PASS", 7),
+                                                ("X", "block2_PASS", 9), ("U", "block1_ACT", 5)]),
+                         "Khối 2 đã đánh 6 hạt chín (kế hoạch khối 2 đánh hạt chín).")
+        self.assertEqual(gui.session_plan_text([("D", "block2_ACT", 7), ("X", "block2_ACT", 9), ("U", "block2_ACT", 1),
+                                                ("R", "block2_PASS", 7), ("U", "block1_ACT", 5)]),
+                         "Phiên này chạy KẾ HOẠCH CŨ: khối 2 đã đánh 16 hạt loại (nâu/đen và chưa chắc), "
+                         "hạt chín chạy tới cuối băng.")
+        # Dữ liệu mâu thuẫn (không thể có với một firmware): không khẳng định gì.
+        self.assertEqual(gui.session_plan_text([("R", "block2_ACT", 1), ("D", "block2_ACT", 1)]), "")
+        with tempfile.TemporaryDirectory() as folder:
+            window = self._open(folder)
+            try:
+                store = window.store
+                new = self._fill(store, "Kế hoạch mới", "HARDWARE")
+                old = self._fill(store, "Kế hoạch cũ", "HARDWARE")
+                seen = self._fill(store, "Xem AI", "PREVIEW")
+                for sid, hit in ((new, "R"), (old, "DX")):
+                    for seq, route in store.db.execute("SELECT seq,route FROM items WHERE session_id=?", (sid,)).fetchall():
+                        store.delivered(sid, seq, "block1_ACT" if route == "U" else
+                                        "block2_ACT" if route in hit else "block2_PASS")
+                for sid in (new, old, seen):
+                    store.end_session(sid, "STOPPED")
+                window.refresh_history()
+                lanes = ("Làn 1: xanh/vàng 2, chín 1, loại 2 | Làn 2: xanh/vàng 0, chín 3, loại 1 | "
+                         "Làn 3: xanh/vàng 1, chín 0, loại 4 | Làn 4: xanh/vàng 0, chín 0, loại 0")
+                expected = {
+                    "Kế hoạch mới": lanes + "\nKhối 2 đã đánh 4 hạt chín (kế hoạch khối 2 đánh hạt chín).",
+                    "Kế hoạch cũ": lanes + "\nPhiên này chạy KẾ HOẠCH CŨ: khối 2 đã đánh 7 hạt loại (nâu/đen và chưa chắc), "
+                                           "hạt chín chạy tới cuối băng.",
+                    "Xem AI": lanes,
+                }
+                self.assertEqual(window.history.rowCount(), 3)
+                for r in range(window.history.rowCount()):
+                    window.history.selectRow(r)
+                    self.assertEqual(window.detail.text(), expected[window.history.item(r, 1).text()])
+            finally:
+                window.store.close()
+
+    def test_ampersand_in_button_tab_and_box_is_shown_not_eaten_as_a_shortcut(self):
+        with tempfile.TemporaryDirectory() as folder:
+            window = self._open(folder)
+            try:
+                # Qt đọc một dấu & thành phím tắt và không vẽ nó; "&&" mới ra một dấu & trên màn hình.
+                for text, shown in ((window.stop_btn.text(), "DỪNG & LƯU PHIÊN"),
+                                    (window.tabs.tabText(2), "Lịch sử & xuất dữ liệu"),
+                                    (window.config_box.title(), "Camera & AI coffee-v2")):
+                    self.assertEqual(text.replace("&&", "\0").replace("&", "").replace("\0", "&"), shown)
+            finally:
+                window.store.close()
+
+
 if __name__ == "__main__":
     unittest.main()

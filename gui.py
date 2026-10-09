@@ -36,6 +36,87 @@ from video_thread import VideoAIThread
 from serial_manager import SerialManager
 
 
+def shown_counts(row):
+    """Bốn nhóm đã lưu (U, R, D, X) → bốn số trên màn hình, theo thứ tự hạt rời băng tải:
+    xanh/vàng (khối 1 đánh), chín (khối 2 đánh), hạt loại (chạy tới cuối băng) và tổng.
+
+    Hạt AI chưa chắc (X) không bị khối nào đánh và chạy tới cuối băng cùng hạt nâu/đen (D), nên màn hình đếm nó
+    chung vào hạt loại, không có cột riêng. Dữ liệu đã lưu vẫn giữ riêng bốn nhóm.
+    """
+    reject = row["D"] + row["X"]
+    return [row["U"], row["R"], reject, row["U"] + row["R"] + reject]
+
+
+# Chữ trên màn hình viết theo kế hoạch "khối 2 đánh hạt chín". ESP32 có thể vẫn chạy kế hoạch cũ (chưa nạp lại
+# firmware, SORT_PLAN = 'D', hoặc firmware 4 làn): khi app nhận ra điều đó, tiêu đề và chú thích ¹ đổi sang bản
+# cảnh báo bên dưới để màn hình không gọi sai tên thùng. Chỉ báo, không bao giờ dừng phiên.
+PLAN_TITLE = "KHỐI 1: XANH/VÀNG   →   KHỐI 2: HẠT CHÍN   →   CUỐI BĂNG: HẠT LOẠI"
+PLAN_TITLE_STYLE = "font-size:17px;font-weight:bold;padding:12px;color:#164c80;"
+PLAN_NOTE = "¹ Hạt loại gồm hạt nâu/đen và hạt AI chưa chắc; cả hai không bị khối nào đánh, chạy tới cuối băng."
+OLD_PLAN_TITLE = "ESP32 CHẠY KẾ HOẠCH CŨ:  KHỐI 1: XANH/VÀNG   →   KHỐI 2: HẠT LOẠI   →   CUỐI BĂNG: HẠT CHÍN"
+OLD_PLAN_TITLE_STYLE = "font-size:17px;font-weight:bold;padding:12px;color:white;background:#bb3333;"
+OLD_PLAN_NOTE = (
+    "¹ Hạt loại gồm hạt nâu/đen và hạt AI chưa chắc. ESP32 ĐANG CHẠY KẾ HOẠCH CŨ: khối 2 đánh cả hai, "
+    "hạt chín chạy tới cuối băng."
+)
+NOTE_HEAD = "Đếm theo AI tại vạch camera.\n"
+NOTE_TAIL = (
+    "\n\nMỗi lần BẮT ĐẦU tạo một phiên mới. Các phiên cũ vẫn được lưu.\n\nCamera phải nhìn 4 làn trước khối 1. "
+    "Làm trống băng trước khi chạy lại sau lỗi/mất kết nối."
+)
+
+
+def board_plan_from_info(message):
+    """Kế hoạch ghi trong dòng <INFO:3LAN:...> của firmware 3 làn (in lúc khởi động và sau mỗi lần ARM).
+
+    "R" = khối 2 đánh hạt chín (đúng với chữ trên màn hình); "D" = kế hoạch cũ, kể cả bản firmware trước
+    09/10/2026 mà dòng của nó không ghi kế hoạch; None = không phải dòng đó."""
+    if not message.startswith("<INFO:3LAN:"):
+        return None
+    return "R" if "KHOI2_DANH_CHIN" in message.strip("<>").split(":") else "D"
+
+
+def board_plan_from_event(route, status):
+    """Kế hoạch ESP32 đang chạy, suy từ MỘT phản hồi của khối 2 cho lệnh thuộc nhóm `route`.
+
+    Kế hoạch "R": khối 2 chỉ hẹn phát (WAIT / ACT / SKIP) cho lệnh R; lệnh D, X đi qua (PASS).
+    Kế hoạch cũ "D": khối 2 hẹn phát cho D, X và U còn sót; lệnh R luôn PASS.
+    Hai kế hoạch không bao giờ trả lời giống nhau cho cùng một nhóm, và phản hồi mang số seq của chính lệnh đó
+    (hạt lệch thứ tự trong làn không làm sai), nên một dòng là đủ. Dùng được với cả firmware không in dòng INFO
+    (bản 4 làn, bo không reset khi mở cổng). None = dòng này không nói gì (khối 1, EXPIRED, accepted...)."""
+    if status == "block2_PASS":
+        hit = False
+    elif status in ("block2_WAIT", "block2_ACT", "block2_SKIP"):
+        hit = True
+    else:
+        return None
+    return "R" if hit == (route == "R") else "D"
+
+
+def session_plan_text(rows):
+    """Một câu cho phần chi tiết của Lịch sử: khối 2 đã đánh nhóm nào trong phiên đó, suy từ dữ liệu đã lưu.
+
+    `rows` = các bộ (route, delivery, số hạt) của phiên. Phiên xem AI hoặc phiên chưa có phản hồi nào của
+    khối 2 thì trả về chuỗi rỗng; dữ liệu mâu thuẫn (cả hai kế hoạch) cũng vậy."""
+    votes = {"R": 0, "D": 0}
+    hit = {"R": 0, "D": 0}
+    for route, delivery, n in rows:
+        plan = board_plan_from_event(route, delivery)
+        if plan is None:
+            continue
+        votes[plan] += n
+        if delivery == "block2_ACT" and route != "U":
+            hit[plan] += n
+    if votes["R"] and not votes["D"]:
+        return f"Khối 2 đã đánh {hit['R']} hạt chín (kế hoạch khối 2 đánh hạt chín)."
+    if votes["D"] and not votes["R"]:
+        return (
+            f"Phiên này chạy KẾ HOẠCH CŨ: khối 2 đã đánh {hit['D']} hạt loại (nâu/đen và chưa chắc), "
+            "hạt chín chạy tới cuối băng."
+        )
+    return ""
+
+
 class LaneDialog(QDialog):
     """Bấm 4 góc cho mỗi làn trên một ảnh camera; trả về toạ độ 0–1."""
 
@@ -140,6 +221,7 @@ class MainWindow(QMainWindow):
         self.stopping = False
         self.end_status = "STOPPED"
         self.closing = False
+        self.board_plan = None  # kế hoạch ESP32 báo trong phiên đang chạy: "R", "D" hoặc None = chưa biết
         self._preview_sequence = 0
         self._view_count = 0
         self._view_started = time.monotonic()
@@ -171,16 +253,15 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.tabs)
         self.tabs.addTab(self._operation(), "Giám sát")
         self.tabs.addTab(self._configuration(), "Cấu hình")
-        self.tabs.addTab(self._history(), "Lịch sử & xuất dữ liệu")
+        # "&&" = một dấu & trên màn hình (một dấu & bị Qt đọc thành phím tắt và biến mất).
+        self.tabs.addTab(self._history(), "Lịch sử && xuất dữ liệu")
 
     def _operation(self):
         widget = QWidget()
         root = QVBoxLayout(widget)
-        title = QLabel("KHỐI 1: XANH/VÀNG   →   KHỐI 2: HẠT LOẠI   →   CUỐI: HẠT CHÍN")
-        title.setStyleSheet(
-            "font-size:17px;font-weight:bold;padding:12px;color:#164c80;"
-        )
-        root.addWidget(title)
+        self.plan_title = QLabel(PLAN_TITLE)
+        self.plan_title.setStyleSheet(PLAN_TITLE_STYLE)
+        root.addWidget(self.plan_title)
         row = QHBoxLayout()
         self.batch = QLineEdit()
         self.batch.setPlaceholderText("Tên phiên / lô cà phê")
@@ -217,7 +298,7 @@ class MainWindow(QMainWindow):
         controls = QHBoxLayout()
         self.start_btn = QPushButton("BẮT ĐẦU")
         self.start_btn.setStyleSheet("background:#167649;color:white;font-weight:bold;")
-        self.stop_btn = QPushButton("DỪNG & LƯU PHIÊN")
+        self.stop_btn = QPushButton("DỪNG && LƯU PHIÊN")
         self.estop_btn = QPushButton("NGẮT SOLENOID")
         self.estop_btn.setStyleSheet("background:#bb3333;color:white;font-weight:bold;")
         self.start_btn.clicked.connect(self.start_system)
@@ -243,20 +324,17 @@ class MainWindow(QMainWindow):
         self.summary.setWordWrap(True)
         self.summary.setStyleSheet("font-size:17px;font-weight:bold;padding:10px;")
         right.addWidget(self.summary)
-        self.stats_table = self._table(
-            ["Xanh/vàng", "Hạt loại¹", "Chín", "Chưa chắc¹", "Tổng"], 4
-        )
+        # Thứ tự cột = thứ tự hạt rời băng: khối 1, khối 2, cuối băng (xem shown_counts).
+        self.stats_table = self._table(["Xanh/vàng", "Chín", "Hạt loại¹", "Tổng"], 4)
         self.stats_table.setVerticalHeaderLabels([f"Làn {i}" for i in range(1, 5)])
         self.stats_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.ResizeToContents
         )
         self.stats_table.horizontalHeader().setStretchLastSection(True)
         right.addWidget(self.stats_table, 1)
-        note = QLabel(
-            "Đếm theo AI tại vạch camera.\n¹ Hạt loại gồm nâu/đen và hạt chưa chắc; hạt chưa chắc cũng được tách ở khối 2.\n\nMỗi lần BẮT ĐẦU tạo một phiên mới. Các phiên cũ vẫn được lưu.\n\nCamera phải nhìn 4 làn trước khối 1. Làm trống băng trước khi chạy lại sau lỗi/mất kết nối."
-        )
-        note.setWordWrap(True)
-        right.addWidget(note)
+        self.plan_note = QLabel(NOTE_HEAD + PLAN_NOTE + NOTE_TAIL)
+        self.plan_note.setWordWrap(True)
+        right.addWidget(self.plan_note)
         body.addLayout(left, 3)
         body.addLayout(right, 2)
         root.addLayout(body, 1)
@@ -267,7 +345,7 @@ class MainWindow(QMainWindow):
         scroll.setWidgetResizable(True)
         widget = QWidget()
         layout = QVBoxLayout(widget)
-        self.config_box = QGroupBox("Camera & AI coffee-v2")
+        self.config_box = QGroupBox("Camera && AI coffee-v2")
         form = QFormLayout(self.config_box)
         self.camera = QLineEdit()
         form.addRow("Camera ID hoặc đường dẫn video/URL:", self.camera)
@@ -321,6 +399,7 @@ class MainWindow(QMainWindow):
             row.addWidget(item)
         form.addRow("Vùng xét hạt (ROI theo làn):", row)
         layout.addWidget(self.config_box)
+        # Hộp này chỉ có chân và thời gian; kế hoạch phân loại nằm ở tiêu đề tab Giám sát (firmware 4 làn chạy kế hoạch cũ).
         self.hardware_box = QGroupBox("ESP32: 4 làn × 2 khối")
         hw = QFormLayout(self.hardware_box)
         self.port = QLineEdit()
@@ -359,7 +438,7 @@ class MainWindow(QMainWindow):
         self.apply_btn.clicked.connect(self.apply_config)
         layout.addWidget(self.apply_btn)
         tip = QLabel(
-            "CHỜ tính từ lúc cảm biến đúng khối phát hiện hạt. Đánh sớm → tăng CHỜ; đánh trễ → giảm CHỜ.\nHạt nâu/đen được gom vào hạt loại; model hiện chưa nhận diện riêng mọi dạng hư hỏng."
+            "CHỜ tính từ lúc cảm biến đúng khối phát hiện hạt. Đánh sớm → tăng CHỜ; đánh trễ → giảm CHỜ.\nHạt nâu/đen và hạt AI chưa chắc được gom vào hạt loại; model hiện chưa nhận diện riêng mọi dạng hư hỏng."
         )
         tip.setWordWrap(True)
         layout.addWidget(tip)
@@ -389,9 +468,8 @@ class MainWindow(QMainWindow):
                 "Bắt đầu",
                 "Chế độ",
                 "Xanh/vàng",
-                "Hạt loại",
                 "Chín",
-                "Chưa chắc",
+                "Hạt loại¹",
                 "Tổng",
                 "Trạng thái",
             ],
@@ -407,6 +485,14 @@ class MainWindow(QMainWindow):
         self.detail = QLabel("Chọn một phiên để xem số lượng từng làn.")
         self.detail.setWordWrap(True)
         layout.addWidget(self.detail)
+        self.history_note = QLabel(
+            "¹ Hạt loại gồm hạt nâu/đen và hạt AI chưa chắc (cả hai chạy tới cuối băng); không còn cột Chưa chắc riêng. "
+            "File CSV vẫn ghi riêng từng hạt ở cột route: U = xanh/vàng, R = chín, D = nâu/đen, X = chưa chắc.\n"
+            "Số đếm là theo nhóm AI tại vạch camera, không theo thùng: phiên chạy trước khi nạp firmware "
+            "“khối 2 đánh hạt chín” thì hạt chín rơi ở cuối băng, hạt loại và hạt chưa chắc rơi ở khối 2."
+        )
+        self.history_note.setWordWrap(True)
+        layout.addWidget(self.history_note)
         path = QLabel(f"Dữ liệu được lưu tự động: {self.store.path}")
         path.setWordWrap(True)
         layout.addWidget(path)
@@ -546,6 +632,7 @@ class MainWindow(QMainWindow):
             return
         self.stopping = False
         self.end_status = "STOPPED"
+        self._show_board_plan(None)  # phiên mới: chưa biết ESP32 chạy kế hoạch nào
         self._buttons(True)
         self._update_stats()
         self.video_thread = VideoAIThread(self.settings)
@@ -724,6 +811,7 @@ class MainWindow(QMainWindow):
         except Exception as e:
             self.on_fault("Không lưu được phản hồi ESP32: " + str(e))
         self.append_log(message)
+        self._board_plan_seen(board_plan_from_info(message), "ESP32 tự báo")
 
     def on_delivery(self, seq, status):
         if self.session_id is None:
@@ -732,24 +820,59 @@ class MainWindow(QMainWindow):
             self.store.delivered(self.session_id, seq, status)
         except Exception as e:
             self.on_fault("Không lưu được trạng thái lệnh: " + str(e))
+            return
+        if self.board_plan is None and status.startswith("block2_"):
+            # ESP32 chưa tự báo kế hoạch (firmware cũ, bo không reset khi mở cổng, firmware 4 làn): suy từ phản hồi
+            # đầu tiên của khối 2. Việc đối chiếu này chỉ để BÁO: lỗi ở đây không bao giờ được dừng phiên.
+            try:
+                row = self.store.db.execute(
+                    "SELECT route FROM items WHERE session_id=? AND seq=?", (self.session_id, seq)
+                ).fetchone()
+                if row is not None:
+                    self._board_plan_seen(
+                        board_plan_from_event(row["route"], status),
+                        f"khối 2 trả lời {status[7:]} cho lệnh nhóm {row['route']}",
+                    )
+            except Exception as e:
+                self.append_log("Không đối chiếu được kế hoạch của ESP32: " + str(e))
+
+    def _show_board_plan(self, plan):
+        """Tiêu đề và chú thích ¹ của tab Giám sát theo kế hoạch ESP32 đang chạy (None = chưa biết: chữ bình thường)."""
+        self.board_plan = plan
+        old = plan == "D"
+        self.plan_title.setText(OLD_PLAN_TITLE if old else PLAN_TITLE)
+        self.plan_title.setStyleSheet(OLD_PLAN_TITLE_STYLE if old else PLAN_TITLE_STYLE)
+        self.plan_note.setText(NOTE_HEAD + (OLD_PLAN_NOTE if old else PLAN_NOTE) + NOTE_TAIL)
+
+    def _board_plan_seen(self, plan, why):
+        """Ghi vào nhật ký (một lần mỗi phiên) ESP32 đang chạy kế hoạch nào; kế hoạch cũ thì tiêu đề thành cảnh báo đỏ
+        và ở nguyên như vậy tới lần BẮT ĐẦU sau. Chỉ báo, không dừng phiên: lệnh gửi xuống ESP32 giống nhau ở cả hai
+        kế hoạch, và kế hoạch cũ vẫn là một cách chạy máy hợp lệ."""
+        if plan is None or plan == self.board_plan:
+            return
+        try:
+            self._show_board_plan(plan)
+            if plan == "R":
+                self.append_log(f"ESP32 chạy kế hoạch KHỐI 2 ĐÁNH HẠT CHÍN, khớp với màn hình ({why}).")
+                return
+            self.append_log(
+                f"CẢNH BÁO: ESP32 đang chạy KẾ HOẠCH CŨ ({why}): khối 2 đánh hạt LOẠI và hạt chưa chắc, hạt CHÍN chạy "
+                "tới cuối băng. Thùng ở khối 2 đang nhận hạt loại. Dừng phiên rồi nạp firmware 3 làn mới "
+                "(SORT_PLAN = 'R'), hoặc đặt thùng theo kế hoạch cũ."
+            )
+        except Exception as e:
+            self.append_log("Không đối chiếu được kế hoạch của ESP32: " + str(e))
 
     def _update_stats(self):
         stats = self.store.stats(self.session_id)
         totals = {r: sum(l[r] for l in stats.values()) for r in "UDRX"}
         for lane, row in stats.items():
-            values = [
-                row["U"],
-                row["D"] + row["X"],
-                row["R"],
-                row["X"],
-                sum(row.values()),
-            ]
-            for c, value in enumerate(values):
+            for c, value in enumerate(shown_counts(row)):
                 self.stats_table.setItem(lane - 1, c, QTableWidgetItem(str(value)))
-        total = sum(totals.values())
+        unripe, ripe, reject, total = shown_counts(totals)
         pct = lambda n: f"{n/total:.1%}" if total else "0%"
         self.summary.setText(
-            f"Tổng: {total}\nXanh/vàng: {totals['U']} ({pct(totals['U'])})\nHạt loại: {totals['D']+totals['X']} ({pct(totals['D']+totals['X'])})\nChín: {totals['R']} ({pct(totals['R'])})\nChưa chắc: {totals['X']}"
+            f"Tổng: {total}\nXanh/vàng: {unripe} ({pct(unripe)})\nChín: {ripe} ({pct(ripe)})\nHạt loại: {reject} ({pct(reject)})"
         )
 
     def on_frame_ready(self, frame):
@@ -810,6 +933,9 @@ class MainWindow(QMainWindow):
         )
         self.history.setRowCount(len(rows))
         for r, row in enumerate(rows):
+            unripe, ripe, reject, _ = shown_counts(
+                {"U": row["unripe"], "R": row["ripe"], "D": row["rejected"], "X": row["uncertain"]}
+            )
             values = [
                 row["id"],
                 row["name"],
@@ -817,10 +943,9 @@ class MainWindow(QMainWindow):
                 {"PREVIEW": "Xem AI", "HARDWARE": "Chạy máy"}.get(
                     row["mode"], row["mode"]
                 ),
-                row["unripe"],
-                row["rejected"] + row["uncertain"],
-                row["ripe"],
-                row["uncertain"],
+                unripe,
+                ripe,
+                reject,
                 row["total"],
                 {
                     "RUNNING": "Đang chạy",
@@ -846,12 +971,23 @@ class MainWindow(QMainWindow):
         if session is None:
             return
         stats = self.store.stats(session)
-        self.detail.setText(
-            " | ".join(
-                f"Làn {lane}: xanh/vàng {row['U']}, loại {row['D']+row['X']}, chín {row['R']}"
-                for lane, row in stats.items()
-            )
+        text = " | ".join(
+            f"Làn {lane}: xanh/vàng {row['U']}, chín {row['R']}, loại {row['D']+row['X']}"
+            for lane, row in stats.items()
         )
+        # Số đếm ở trên là theo nhóm AI. Thêm một câu nói khối 2 ĐÃ ĐÁNH nhóm nào trong phiên đó (đọc từ trạng thái
+        # lệnh đã lưu), để phiên chạy kế hoạch cũ không bị đọc nhầm theo chữ của kế hoạch mới.
+        try:
+            plan = session_plan_text(
+                (r["route"], r["delivery"], r["n"])
+                for r in self.store.db.execute(
+                    "SELECT route,delivery,COUNT(*) n FROM items WHERE session_id=? GROUP BY route,delivery",
+                    (session,),
+                )
+            )
+        except Exception:
+            plan = ""
+        self.detail.setText(text + ("\n" + plan if plan else ""))
 
     def export_selected(self):
         session = self.selected_session()

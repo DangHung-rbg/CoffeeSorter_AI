@@ -9,9 +9,39 @@
 // MAY LAM GI
 //   Camera + AI tren laptop gui cho moi hat: lan (1..3) va nhom
 //       U = xanh / chua chin,  R = chin,  D = hat loai (kho),  X = chua chac.
-//   KHOI 1 danh hat U.  KHOI 2 danh hat D va X.  Hat R KHONG bao gio bi danh, chay toi cuoi bang.
 //   Moi lan co cam bien + solenoid rieng o tung khoi; 3 lan chay doc lap voi nhau.
 //   Thoi gian Cho / Danh / Nghi cua tung solenoid do app gui xuong moi lan bam BAT DAU.
+//
+// KE HOACH PHAN LOAI: hang so SORT_PLAN o muc 2 ben duoi. Doi ke hoach = doi MOT ky tu, nap lai.
+//   SORT_PLAN = 'R' (MAC DINH, ke hoach MOI tu 09/10/2026):
+//       KHOI 1 danh hat XANH (U).   KHOI 2 danh hat CHIN (R).   CUOI BANG = hat loai.
+//       Hat nao                                    Roi o dau
+//       U  xanh / chua chin                        khoi 1
+//       R  chin                                    khoi 2
+//       D  hat loai (kho)                          cuoi bang (khong khoi nao danh)
+//       X  AI chua chac                            cuoi bang (khong khoi nao danh)
+//       hat AI khong gui lenh (AI sot)             cuoi bang (khong khoi nao danh)
+//       U ma khoi 1 bo phat vi solenoid con ban    cuoi bang (khoi 2 KHONG danh no nhu hat chin)
+//       R ma khoi 2 bo phat vi solenoid con ban    cuoi bang (mat mot hat chin sang phia hat loai)
+//       lenh het han (hat khong toi cam bien)      khong danh gi
+//     Khoi 2 CHI danh khi AI da gui lenh R cho hat do. Khong co lenh R = khong danh.
+//     Dat thung: khoi 1 = thung hat XANH, khoi 2 = thung hat CHIN, cuoi bang = thung hat LOAI.
+//   SORT_PLAN = 'D' (ke hoach CU):
+//       KHOI 1 danh hat XANH (U).   KHOI 2 danh hat LOAI (D) va CHUA CHAC (X).   CUOI BANG = hat chin.
+//       U -> khoi 1;   D, X -> khoi 2;   R -> cuoi bang (khong bao gio bi danh);
+//       hat AI khong gui lenh va U ma khoi 1 bo phat -> khoi 2 danh (de khong lan vao hat chin);
+//       D / X ma khoi 2 bo phat vi solenoid con ban -> cuoi bang (lan vao hat chin).
+//     Dat thung: khoi 1 = thung hat XANH, khoi 2 = thung hat LOAI, cuoi bang = thung hat CHIN.
+//   Ca hai ke hoach: firmware khong biet solenoid co danh TRUNG hat hay khong. Hat bi danh hut di
+//   tiep nhu mot hat khong co lenh; neu dung luc do co lenh cua hat khac dang cho o khoi 2 cua lan
+//   ay thi no co the lay nham lenh do (xem muc BAT BUOC ben duoi: dat MIN / MAX).
+//   Ke hoach 'R': hat XANH bi khoi 1 danh hut ma co hat CHIN di sau no gan hon
+//   (thoi gian di khoi 1 -> khoi 2) - SECOND_MIN_AGE_MS thi van bi khoi 2 danh vao thung hat chin,
+//   KE CA KHI DA DAT MIN / MAX. Cach chan: chinh hang 1-3 trong app cho khoi 1 danh TRUNG (tha 50
+//   hat xanh, khong hat nao duoc toi khoi 2) va tha hat thua.
+//   Ke hoach dang chay duoc in ra o: dong <INFO:3LAN:...> luc khoi dong, dong <INFO:3LAN:...> ngay
+//   sau MOI lan app ARM (dau moi phien, ke ca khi bo khong reset), va lenh S.
+//   App doc dong do: neu bo chay ke hoach 'D' thi tieu de trong app doi thanh canh bao mau do.
 //
 // NOI DAY (lay nguyen tu Test_6_CamBien_6_Solenoid.ino, da chay tren may that)
 //   Kenh   Vi tri          OUT cam bien    S/IN MOSFET    Hang trong bang cua app
@@ -33,21 +63,27 @@
 //   Kiem tra: bat nguon solenoid, giu nut EN 10 giay -> khong solenoid nao duoc nhuc nhich.
 //   Diode song song moi cuon.
 //
-// BAT BUOC TRUOC KHI PHAN LOAI HAT THAT: DO THOI GIAN HAT DI, roi dat 4 hang so MIN / MAX o muc 3.
+// BAT BUOC TRUOC KHI PHAN LOAI HAT THAT: DO THOI GIAN HAT DI, roi dat 4 hang so MIN / MAX o muc 4.
 //   Khi MIN con 0 va MAX con 8000 / 15000 thi chi can MOT lenh thua (AI bao hat khong co that),
 //   MOT hat AI sot, hay hai hat dinh nhau la moi hat di sau TRONG LAN DO co the bi xu ly lech mot
 //   hat (hat nay nhan quyet dinh cua hat kia) cho toi khi lan do trong 8 giay (khoi 1) / 15 giay
 //   (khoi 2). Firmware khong tu biet duoc viec nay. Cho toi luc da dat MIN / MAX: tha hat THUA
 //   (trong mot lan, hat sau chi vao khi hat truoc da qua khoi 2).
+//   Voi ke hoach 'R', "lech mot hat" o khoi 2 nghia la mot hat KHONG chin bi danh vao thung hat
+//   chin: day la loi nang nhat cua may, nen viec dat MIN / MAX cang can lam truoc.
 //   Cach do: chay mot phien trong app, tha thua vai chuc hat. Trong nhat ky cua app, firmware in
 //       <INFO:HAT_DI:K1:min=..:max=..:n=..>   tu luc nhan ITEM toi cam bien khoi 1 (ms, n = so hat)
 //       <INFO:HAT_DI:K2:min=..:max=..:n=..>   tu cam bien khoi 1 toi cam bien khoi 2
 //   moi khi min / max thay doi. Lay dong CUOI CUNG cua K1 va K2: dat MIN = 70% min, MAX = 130% max,
 //   nap lai. Doi vach camera, toc do bang hay may tinh chay AI thi phai do lai.
+//   Khi FIRST_MIN_AGE_MS hoac SECOND_MIN_AGE_MS con = 0, sau moi lan ARM firmware in them dong
+//       <INFO:CANH_BAO:CHUA_DAT_MIN_MAX:...>
+//   vao nhat ky cua app. Thay dong nay = may dang chay KHONG co bao ve noi tren.
 //
-// CAC HANG SO BAN CO THE MUON DOI (muc 1, 2, 3 ngay ben duoi; sua roi nap lai)
+// CAC HANG SO BAN CO THE MUON DOI (muc 1, 2, 3, 4 ngay ben duoi; sua roi nap lai)
 //   SENSOR_PIN / MOSFET_PIN      chan cua 6 kenh
 //   SENSOR_ACTIVE / MOSFET_ON    cuc tinh cam bien / module MOSFET
+//   SORT_PLAN                    'R' = khoi 2 danh hat CHIN (mac dinh); 'D' = ke hoach cu, khoi 2 danh hat LOAI
 //   MISMATCH_POLICY              'A' = hat khong khop lenh AI thi chay tiep; 'B' = dung may
 //   SENSOR_SILENT_LIMIT          (A) bay nhieu lenh lien tiep het han o mot cam bien -> loi (0 = tat)
 //   SENSOR_STUCK_MS              cam bien bi che lien tuc lau hon the khi dang chay -> loi (0 = tat)
@@ -87,27 +123,40 @@ const uint8_t SENSOR_ACTIVE = LOW;
 const uint8_t MOSFET_ON = HIGH;
 const uint8_t MOSFET_OFF = LOW;
 
-// ====== 2. CHINH SACH KHI HAT VA LENH AI KHONG KHOP ======
+// ====== 2. KE HOACH PHAN LOAI: KHOI 2 DANH HAT GI (bang day du o dau file) ======
+// 'R' (mac dinh, ke hoach MOI): khoi 1 danh hat XANH (U); khoi 2 danh hat CHIN (R).
+//       Hat loai (D), hat chua chac (X) va hat AI khong gui lenh KHONG bi danh: chay toi cuoi bang.
+//       Khoi 2 chi danh khi AI da gui lenh R cho hat do.
+// 'D' (ke hoach CU): khoi 1 danh hat XANH (U); khoi 2 danh hat LOAI (D) va hat chua chac (X).
+//       Hat chin (R) khong bao gio bi danh: chay toi cuoi bang.
+// Doi ke hoach thi phai DOI CHO THUNG HUNG o khoi 2 va o cuoi bang. App tren laptop gui lenh
+// giong het nhau cho ca hai ke hoach; chu tren man hinh app viet theo ke hoach 'R'.
+const char SORT_PLAN = 'R';
+
+// ====== 3. CHINH SACH KHI HAT VA LENH AI KHONG KHOP ======
 // 'A' (mac dinh): may CHAY TIEP. Hat toi cam bien ma AI khong gui lenh (AI sot 1-5 hat / 100):
-//       khoi 1 KHONG danh; khoi 2 danh nhu hat chua chac -> hat la khong lan vao hat chin.
+//       khoi 1 KHONG danh. Khoi 2: ke hoach 'R' KHONG danh (hat la chay toi cuoi bang cung hat
+//       loai); ke hoach 'D' danh nhu hat chua chac. Ca hai cach deu de hat la khong lan vao hat chin.
 //       ITEM khong co hat toi thi het han va bi bo (co dong ghi chu), khong dung may.
-//       Solenoid con ban thi bo phat do (co dong ghi chu), khong dung may.
-//       LUU Y: khi phien dang chay, BAT CU THU GI di qua cam bien khoi 2 ma khong co lenh AI
-//       deu bi danh, ke ca ban tay.
+//       Solenoid con ban thi bo phat do (co dong ghi chu), khong dung may. Hat bi bo phat chay
+//       tiep: ke hoach 'R' no ra cuoi bang (phia hat loai) du la hat xanh hay hat chin.
+//       LUU Y: khi phien dang chay KHONG dua tay / vat la qua cam bien. Ke hoach 'R': vat di qua
+//       cam bien khoi 2 lay lenh dang cho cu nhat cua lan do, neu la lenh hat chin thi solenoid danh.
+//       Ke hoach 'D': bat cu thu gi di qua cam bien khoi 2 ma khong co lenh AI deu bi danh.
 // 'B': nhu ban 4 lan: gap cac truong hop tren thi <FAULT:...>, tat het, app dung phien.
 const char MISMATCH_POLICY = 'A';
 // Chinh sach A KHONG bo qua cam bien hong. Hai gioi han duoi day van tat het va dung phien:
 // SENSOR_SILENT_LIMIT: bay nhieu muc LIEN TIEP het han o cung mot cam bien ma cam bien do khong
 //   thay hat nao -> <FAULT:SENSOR_SILENT_KxLy> (cam bien hong / lech / bi che, vung lan trong app
 //   ve sai; voi khoi 2 con co the do cam bien khoi 1 bao gia). AI sot 1-5 hat / 100 khong tao ra
-//   5 lan lien tiep. 0 = tat (khi do cam bien khoi 2 hong se de hat loai chay vao hat chin ma
-//   may khong bao gi).
+//   5 lan lien tiep. 0 = tat (khi do cam bien khoi 2 hong thi may khong bao gi: ke hoach 'R' moi
+//   hat chin cua lan do chay ra cuoi bang, ke hoach 'D' moi hat loai cua lan do lan vao hat chin).
 // SENSOR_STUCK_MS: khi phien dang chay, mot cam bien bao CO HAT lien tuc lau hon the (hat ket,
 //   cam bien bi che, day long) -> <FAULT:SENSOR_STUCK_KxLy>. Hat di qua chi che vai chuc ms. 0 = tat.
 const uint8_t SENSOR_SILENT_LIMIT = 5;
 const uint32_t SENSOR_STUCK_MS = 3000;
 
-// ====== 3. THOI GIAN (ms) ======
+// ====== 4. THOI GIAN (ms) ======
 // Mot muc trong hang doi chi duoc ghep voi hat khi tuoi cua no nam giua MIN va MAX.
 // MAX: qua bay nhieu ms ma hat khong toi cam bien thi bo muc do.
 const uint32_t FIRST_MAX_AGE_MS = 8000;    // tu luc nhan ITEM toi cam bien khoi 1
@@ -127,10 +176,22 @@ const uint32_t MANUAL_LOCK_MS = 2000;      // sau moi dong cua app ('<...>'), bo
 const uint32_t PULSE_MAX_MS = 3000;        // thoi gian Danh lon nhat app duoc phep gui
 const uint32_t PULSE_GUARD_MS = 100;       // chot thu hai: cuon nao co dien qua MAX + GUARD -> loi, tat het
 
+static_assert(SORT_PLAN == 'R' || SORT_PLAN == 'D', "SORT_PLAN chi nhan 'R' hoac 'D'");
 static_assert(MISMATCH_POLICY == 'A' || MISMATCH_POLICY == 'B', "MISMATCH_POLICY chi nhan 'A' hoac 'B'");
 static_assert(FIRST_MIN_AGE_MS < FIRST_MAX_AGE_MS, "FIRST_MIN_AGE_MS phai nho hon FIRST_MAX_AGE_MS");
 static_assert(SECOND_MIN_AGE_MS < SECOND_MAX_AGE_MS, "SECOND_MIN_AGE_MS phai nho hon SECOND_MAX_AGE_MS");
 static_assert(SENSOR_STUCK_MS == 0 || SENSOR_STUCK_MS >= 500, "SENSOR_STUCK_MS: 0 (tat) hoac tu 500 ms tro len");
+
+// Ke hoach dang chay, in ra o dong <INFO:3LAN:...> (luc khoi dong va sau moi lan ARM), lenh S va lenh H.
+const char* const BLOCK2_HITS = SORT_PLAN == 'R' ? "CHIN" : "LOAI";
+const char* const PLAN_LINE = SORT_PLAN == 'R'
+  ? "KE HOACH R: khoi 1 danh hat XANH | khoi 2 danh hat CHIN | cuoi bang: hat LOAI"
+  : "KE HOACH D: khoi 1 danh hat XANH | khoi 2 danh hat LOAI + chua chac | cuoi bang: hat CHIN";
+// In sau moi lan ARM khi chua dat MIN (xem "BAT BUOC TRUOC KHI PHAN LOAI HAT THAT" o dau file).
+const bool MIN_AGE_NOT_SET = FIRST_MIN_AGE_MS == 0 || SECOND_MIN_AGE_MS == 0;
+const char* const MIN_AGE_WARNING = SORT_PLAN == 'R'
+  ? "<INFO:CANH_BAO:CHUA_DAT_MIN_MAX:hat KHONG chin co the bi danh vao thung hat chin>"
+  : "<INFO:CANH_BAO:CHUA_DAT_MIN_MAX:hat loai co the lot vao thung hat chin o cuoi bang>";
 
 // ====== Trang thai ======
 SorterCore3 sorter;
@@ -216,16 +277,17 @@ void printHelp() {
   if (txCount + 6 > TX_LINES) return;
   queueLine("CoffeeSorter 3 LAN (2 khoi x 3 lan) | che do %c | 115200 baud, chon Newline", MISMATCH_POLICY);
   queueLine("THU TAY, chi khi app CHUA chay phien: 1..6 danh thu kenh do 1 lan; S trang thai; H; X tat het");
-  queueLine("Kenh 1,2,3 = khoi 1 lan 1,2,3 (danh hat XANH); kenh 4,5,6 = khoi 2 lan 1,2,3 (danh hat LOAI)");
+  queueLine("Kenh 1,2,3 = khoi 1 lan 1,2,3 (danh hat XANH); kenh 4,5,6 = khoi 2 lan 1,2,3 (danh hat %s)", BLOCK2_HITS);
   queueLine("Khoi1: CB27/32/33 -> SOL26/18/19; Khoi2: CB34/35/36 -> SOL21/22/16.");
   queueLine("Lenh S: RAW 0 = CO VAT, 1 = TRONG (cam bien active LOW); xN = so lan da thay / da danh.");
   queueLine("Danh thu dung cot Danh app gui gan nhat (chua gui: 80 ms); lenh 1..6 khong ap dung Cho.");
 }
 
 void printStatus() {
-  if (txCount + 7 > TX_LINES) return;
+  if (txCount + 8 > TX_LINES) return;
   static const char* const PHASE[3] = {"IDLE", "PULSE", "REST"};
   queueLine("3 LAN | che do %c | chua ARM | moi dong: cam bien | solenoid | Cho/Danh/Nghi", MISMATCH_POLICY);
+  queueLine("%s", PLAN_LINE);
   for (uint8_t ch = 0; ch < CHANNELS; ++ch) {
     const uint8_t phase = sorter.channels[ch].phase;
     const Timing& t = sorter.timing[ch];
@@ -309,6 +371,7 @@ void processCommand(const char* s, uint32_t now) {
   }
   end = 0;
   if (sscanf(s, "<ARM:%lu>%n", &a, &end) == 1 && end == int(strlen(s)) && a && a <= UINT32_MAX) {
+    bool newSession = false;
     if (sorter.armed) {
       if (a != sessionToken) { sorter.trip("SESSION_CONFLICT"); return; }
     } else {
@@ -337,9 +400,17 @@ void processCommand(const char* s, uint32_t now) {
       sessionToken = uint32_t(a);
       sorter.arm();  // arm() tat het va xoa hang doi truoc khi nhan lenh
       ageSent[0] = ageSent[1] = false;
+      newSession = true;
     }
     lastHost = now;
     queueLine("<ARMED:%lu>", a);
+    if (newSession) {
+      // Dau moi phien noi lai ke hoach dang chay: dong <INFO:3LAN:...> luc khoi dong khong toi duoc app khi bo
+      // khong reset luc app mo cong. App doc dong nay de biet chu tren man hinh co dung voi bo hay khong.
+      // (Lenh ARM lap lai cua cung phien thi khong in lai.)
+      queueLine("<INFO:3LAN:%c:KHOI2_DANH_%s>", MISMATCH_POLICY, BLOCK2_HITS);
+      if (MIN_AGE_NOT_SET) queueLine("%s", MIN_AGE_WARNING);
+    }
     return;
   }
   end = 0;
@@ -371,6 +442,7 @@ void setup() {
   bootTime = millis();
   lastHost = bootTime;
   sorter.strict = (MISMATCH_POLICY == 'B');
+  sorter.block2HitsRipe = (SORT_PLAN == 'R');
   sorter.firstMaxAge = FIRST_MAX_AGE_MS;
   sorter.secondMaxAge = SECOND_MAX_AGE_MS;
   sorter.firstMinAge = FIRST_MIN_AGE_MS;
@@ -387,7 +459,7 @@ void setup() {
     sensors[ch].since = bootTime;
   }
   queueLine("<READY:COFFEE2>");
-  queueLine("<INFO:3LAN:%c:go H de xem lenh thu tay>", MISMATCH_POLICY);
+  queueLine("<INFO:3LAN:%c:KHOI2_DANH_%s:go H de xem lenh thu tay>", MISMATCH_POLICY, BLOCK2_HITS);
 }
 
 void loop() {

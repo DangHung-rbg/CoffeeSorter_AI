@@ -89,7 +89,7 @@ int main() {
 
   // 4. ARM bi tu choi khi con vat truoc cam bien; duoc nhan khi ca 6 cam bien trong.
   pins[SENSOR_PIN[2]] = LOW; advance(10);
-  command("<ARM:42>"); assert(!sorter.armed && sent("<NACK:NOT_CLEAR>"));
+  command("<ARM:42>"); assert(!sorter.armed && sent("<NACK:NOT_CLEAR"));  // kem ly do: :BOOT va/hoac :KxLy
   pins[SENSOR_PIN[2]] = HIGH; advance(31);
   command("<ARM:42>"); assert(sorter.armed && sent("<ARMED:42>"));
 

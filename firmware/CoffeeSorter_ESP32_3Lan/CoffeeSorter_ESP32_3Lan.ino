@@ -315,7 +315,25 @@ void processCommand(const char* s, uint32_t now) {
       // Chi ARM khi da qua thoi gian on dinh va CA 6 cam bien deu trong.
       bool clear = SorterCore3::elapsed(now, bootTime, BOOT_SETTLE_MS);
       for (uint8_t ch = 0; ch < CHANNELS; ++ch) if (sensors[ch].stable || sensors[ch].candidate) clear = false;
-      if (!clear) { queueLine("<NACK:NOT_CLEAR>"); return; }
+      if (!clear) {
+        // Noi ro ly do de nguoi dung doc duoc ngay trong nhat ky cua app:
+        //   :BOOT  = ESP32 vua cap dien / vua reset, chua du BOOT_SETTLE_MS;
+        //   :KxLy  = cam bien khoi x, lan y dang doc "co vat" (ke ca chi thoang qua).
+        // Nhieu nhat 5 + 6 x 5 = 35 ky tu, vua voi why[48].
+        char why[48];
+        size_t n = 0;
+        why[0] = '\0';
+        if (!SorterCore3::elapsed(now, bootTime, BOOT_SETTLE_MS)) {
+          n += size_t(snprintf(why + n, sizeof why - n, ":BOOT"));
+        }
+        for (uint8_t ch = 0; ch < CHANNELS && n + 6 < sizeof why; ++ch) {
+          if (sensors[ch].stable || sensors[ch].candidate) {
+            n += size_t(snprintf(why + n, sizeof why - n, ":K%uL%u", unsigned(ch / LANES + 1), unsigned(ch % LANES + 1)));
+          }
+        }
+        queueLine("<NACK:NOT_CLEAR%s>", why);
+        return;
+      }
       sessionToken = uint32_t(a);
       sorter.arm();  // arm() tat het va xoa hang doi truoc khi nhan lenh
       ageSent[0] = ageSent[1] = false;

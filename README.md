@@ -359,7 +359,10 @@ khối 2 đánh ghi là `block2_ACT`.
   của hàng 5, 6, 7 trong app cho tới khi Đánh + Nghỉ ngắn hơn khoảng cách gần nhất giữa hai hạt cùng làn.
 - Thấy nhiều `EARLY`: `…_MIN_AGE_MS` đang đặt lớn hơn thời gian hạt đi thật, hoặc vạch camera / tốc độ băng đã đổi.
 
-Dòng `<NACK:NOT_CLEAR>` (app báo `Không nhận xác nhận cho <ARM:…>`): lúc bấm BẮT ĐẦU có vật trước một cảm biến
+Dòng `<NACK:NOT_CLEAR…>` (app báo `Không nhận xác nhận cho <ARM:…>`): ESP32 từ chối bắt đầu phiên, và phần đuôi của
+dòng nói vì sao. `:BOOT` = bo vừa cấp điện hoặc vừa reset chưa đủ 1 giây. `:K1L2`, `:K2L3`… = cảm biến của khối và
+làn đó đang đọc "có vật" (kể cả khi đèn trên cảm biến không sáng: dây tín hiệu lỏng hoặc OUT thả nổi cũng đọc ra
+như vậy). Cụ thể: lúc bấm BẮT ĐẦU có vật trước một cảm biến
 hoặc một OUT cảm biến đang thả nổi. Làm trống băng; gõ `S` trên Serial Monitor, cả 6 `RAW` phải là 1. Sau khi mở
 cổng, firmware từ chối `ARM` trong 1 giây đầu nên vài dòng `NACK` lúc bắt tay là bình thường.
 

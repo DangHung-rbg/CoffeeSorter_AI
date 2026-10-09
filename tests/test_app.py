@@ -505,13 +505,20 @@ class SerialTests(unittest.TestCase):
         self.assertFalse(worker.pending)
 
 
+# Phần nối vào câu của tab Lịch sử khi phiên "khối 2 đánh hết" có lệnh không được xác nhận đã đánh (sau con số).
+UNCONFIRMED = ("lệnh không có xác nhận đã đánh (khối bỏ phát, lệnh hết hạn hoặc phiên dừng giữa chừng): "
+               "hạt của các lệnh đó có thể đã chạy tới cuối băng.")
+
+
 class SortingPlanScreenTests(unittest.TestCase):
-    """Chữ trên màn hình theo kế hoạch phân loại mới: khối 1 đánh xanh/vàng, khối 2 đánh hạt chín, hạt loại (nâu/đen
-    và hạt AI chưa chắc) chạy tới cuối băng. Không còn cột hay dòng "Chưa chắc" riêng; dữ liệu đã lưu vẫn giữ bốn
+    """Chữ trên màn hình của máy hai ngả: khối 1 đánh xanh/vàng, khối 2 đánh TẤT CẢ hạt còn lại, gọi chung là "hạt
+    chín" (đỏ + nâu/đen + AI chưa chắc). Không còn cột hay dòng "Hạt loại" / "Chưa chắc"; dữ liệu đã lưu vẫn giữ bốn
     nhóm U, R, D, X."""
 
     # Hạt của một phiên có đủ bốn nhóm: làn 1 = 2 U, 1 R, 1 D, 1 X; làn 2 = 3 R, 1 X; làn 3 = 1 U, 2 D, 2 X; làn 4 trống.
     LANES = {1: "UURDX", 2: "RRRX", 3: "DDXXU"}
+    LANE_DETAIL = ("Làn 1: xanh/vàng 2, hạt chín 3 | Làn 2: xanh/vàng 0, hạt chín 4 | "
+                   "Làn 3: xanh/vàng 1, hạt chín 4 | Làn 4: xanh/vàng 0, hạt chín 0")
 
     def _open(self, folder, db="t.sqlite3"):
         import os
@@ -544,13 +551,15 @@ class SortingPlanScreenTests(unittest.TestCase):
     def _row(table, r):
         return [table.item(r, c).text() for c in range(table.columnCount())]
 
-    def test_uncertain_fruit_is_counted_inside_reject(self):
+    def test_everything_that_is_not_green_is_counted_as_ripe(self):
         import gui
 
-        self.assertEqual(gui.shown_counts({"U": 1, "R": 2, "D": 3, "X": 4}), [1, 2, 7, 10])
-        self.assertEqual(gui.shown_counts(dict.fromkeys("UDRX", 0)), [0, 0, 0, 0])
+        # Xanh/vàng | Hạt chín (= R + D + X) | Tổng
+        self.assertEqual(gui.shown_counts({"U": 1, "R": 2, "D": 3, "X": 4}), [1, 9, 10])
+        self.assertEqual(gui.shown_counts({"U": 5, "R": 0, "D": 0, "X": 0}), [5, 0, 5])
+        self.assertEqual(gui.shown_counts(dict.fromkeys("UDRX", 0)), [0, 0, 0])
 
-    def test_live_table_and_summary_follow_the_belt_and_have_no_uncertain_column_or_line(self):
+    def test_live_table_and_summary_show_two_groups_and_no_reject_or_uncertain_column_or_line(self):
         from PyQt6.QtWidgets import QLabel
 
         with tempfile.TemporaryDirectory() as folder:
@@ -558,39 +567,46 @@ class SortingPlanScreenTests(unittest.TestCase):
             try:
                 window.session_id = self._fill(window.store)
                 window._update_stats()
-                # Thứ tự cột = thứ tự hạt rời băng: khối 1 (xanh/vàng), khối 2 (chín), cuối băng (hạt loại).
-                self.assertEqual(self._headers(window.stats_table), ["Xanh/vàng", "Chín", "Hạt loại¹", "Tổng"])
+                # Hai thùng + tổng: khối 1 (xanh/vàng), khối 2 (hạt chín = mọi hạt còn lại của làn đó).
+                self.assertEqual(self._headers(window.stats_table), ["Xanh/vàng", "Hạt chín¹", "Tổng"])
                 self.assertEqual([self._row(window.stats_table, r) for r in range(4)],
-                                 [["2", "1", "2", "5"], ["0", "3", "1", "4"], ["1", "0", "4", "5"], ["0", "0", "0", "0"]])
-                # 14 hạt: 3 xanh/vàng, 4 chín, 7 hạt loại (3 nâu/đen + 4 chưa chắc). Không có dòng "Chưa chắc".
-                self.assertEqual(window.summary.text(),
-                                 "Tổng: 14\nXanh/vàng: 3 (21.4%)\nChín: 4 (28.6%)\nHạt loại: 7 (50.0%)")
+                                 [["2", "3", "5"], ["0", "4", "4"], ["1", "4", "5"], ["0", "0", "0"]])
+                # 14 hạt: 3 xanh/vàng, 11 hạt chín (4 đỏ + 3 nâu/đen + 4 chưa chắc). Chỉ ba dòng.
+                self.assertEqual(window.summary.text(), "Tổng: 14\nXanh/vàng: 3 (21.4%)\nHạt chín: 11 (78.6%)")
                 texts = [label.text() for label in window.findChildren(QLabel)]
-                self.assertIn("KHỐI 1: XANH/VÀNG   →   KHỐI 2: HẠT CHÍN   →   CUỐI BĂNG: HẠT LOẠI", texts)
+                self.assertIn("KHỐI 1: XANH/VÀNG → KHỐI 2: HẠT CHÍN", texts)
+                self.assertEqual(window.plan_title.text(), "KHỐI 1: XANH/VÀNG → KHỐI 2: HẠT CHÍN")
                 notes = [t for t in texts if t.startswith("Đếm theo AI tại vạch camera.")]
                 self.assertEqual(len(notes), 1)
-                self.assertIn("¹ Hạt loại gồm hạt nâu/đen và hạt AI chưa chắc; cả hai không bị khối nào đánh, chạy tới cuối băng.",
+                # MỘT ghi chú ngắn: "hạt chín" là gì, và file CSV còn giữ gì.
+                self.assertIn("¹ Hạt chín = mọi hạt không phải xanh/vàng (đỏ, nâu/đen, AI chưa chắc); khối 2 đánh hết. "
+                              "File CSV vẫn ghi riêng 4 nhóm của AI.", notes[0])
+                # Lời cảnh báo bàn tay nằm ngay trên tab Giám sát (dòng riêng), không chỉ ở cuối tab Cấu hình.
+                self.assertIn("\nKHÔNG đưa tay vào băng khi phiên đang chạy: khối 2 đánh mọi thứ đi qua cảm biến của nó.",
                               notes[0])
-                # Không màn hình nào còn nói kế hoạch cũ (khối 2 tách hạt loại, hạt chín ở cuối băng).
+                self.assertIs(window.plan_note.parentWidget(), window.plan_title.parentWidget())
+                self.assertEqual(notes[0], window.plan_note.text())
+                # Không màn hình nào còn cột / dòng hạt loại, chưa chắc, hay thùng ở cuối băng.
                 shown = "\n".join(texts + self._headers(window.stats_table) + self._headers(window.history)
-                                  + [window.hardware_box.title()])
-                for old in ("KHỐI 2: HẠT LOẠI", "CUỐI: HẠT CHÍN", "tách ở khối 2", "Chưa chắc¹", "Chưa chắc:"):
+                                  + [window.hardware_box.title(), window.summary.text()])
+                for old in ("Hạt loại", "hạt loại", "HẠT LOẠI", "Chưa chắc", "CUỐI BĂNG", "KHỐI 2: HẠT LOẠI", "loại:"):
                     self.assertNotIn(old, shown)
-                # Hộp cấu hình ESP32 chỉ có chân và thời gian: không nói kế hoạch (firmware 4 làn chạy kế hoạch cũ).
+                # Hộp cấu hình ESP32 chỉ có chân và thời gian: không nói kế hoạch.
                 self.assertEqual(window.hardware_box.title(), "ESP32: 4 làn × 2 khối")
                 tips = [t for t in texts if t.startswith("CHỜ tính từ lúc cảm biến")]
                 self.assertEqual(len(tips), 1)
-                self.assertIn("Hạt nâu/đen và hạt AI chưa chắc được gom vào hạt loại; model", tips[0])
+                self.assertIn("Khối 1 đánh hạt xanh/vàng. Khối 2 đánh MỌI thứ đi qua cảm biến của nó "
+                              "(hạt chín = mọi hạt không xanh/vàng), kể cả bàn tay", tips[0])
                 # Phiên chưa có hạt nào: bảng và dòng tổng không lỗi chia cho 0.
                 window.session_id = window.store.start_session("Trống", "PREVIEW", {})
                 window._update_stats()
-                self.assertEqual(window.summary.text(), "Tổng: 0\nXanh/vàng: 0 (0%)\nChín: 0 (0%)\nHạt loại: 0 (0%)")
-                self.assertEqual(self._row(window.stats_table, 0), ["0", "0", "0", "0"])
+                self.assertEqual(window.summary.text(), "Tổng: 0\nXanh/vàng: 0 (0%)\nHạt chín: 0 (0%)")
+                self.assertEqual(self._row(window.stats_table, 0), ["0", "0", "0"])
             finally:
                 window.session_id = None
                 window.store.close()
 
-    def test_history_table_detail_and_note_use_the_same_three_groups(self):
+    def test_history_table_detail_and_note_use_the_same_two_groups(self):
         with tempfile.TemporaryDirectory() as folder:
             window = self._open(folder)
             try:
@@ -598,17 +614,17 @@ class SortingPlanScreenTests(unittest.TestCase):
                 window.store.end_session(sid, "STOPPED")
                 window.refresh_history()
                 self.assertEqual(self._headers(window.history),
-                                 ["ID", "Tên phiên", "Bắt đầu", "Chế độ", "Xanh/vàng", "Chín", "Hạt loại¹", "Tổng", "Trạng thái"])
+                                 ["ID", "Tên phiên", "Bắt đầu", "Chế độ", "Xanh/vàng", "Hạt chín¹", "Tổng", "Trạng thái"])
                 row = self._row(window.history, 0)
-                self.assertEqual(row[:2] + row[3:], [str(sid), "Lô A", "Chạy máy", "3", "4", "7", "14", "Đã dừng"])
+                self.assertEqual(row[:2] + row[3:], [str(sid), "Lô A", "Chạy máy", "3", "11", "14", "Đã dừng"])
                 window.history.selectRow(0)
-                self.assertEqual(window.detail.text(),
-                                 "Làn 1: xanh/vàng 2, chín 1, loại 2 | Làn 2: xanh/vàng 0, chín 3, loại 1 | "
-                                 "Làn 3: xanh/vàng 1, chín 0, loại 4 | Làn 4: xanh/vàng 0, chín 0, loại 0")
-                # Một ghi chú ngắn trên màn hình nói hạt chưa chắc nằm ở đâu và file CSV còn giữ gì.
+                self.assertEqual(window.detail.text(), self.LANE_DETAIL)
+                # Một ghi chú ngắn trên màn hình nói "hạt chín" là gì và file CSV còn giữ gì.
                 note = window.history_note.text()
-                self.assertTrue(note.startswith("¹ Hạt loại gồm hạt nâu/đen và hạt AI chưa chắc"))
-                self.assertIn("U = xanh/vàng, R = chín, D = nâu/đen, X = chưa chắc", note)
+                self.assertTrue(note.startswith("¹ Hạt chín = mọi hạt không phải xanh/vàng (đỏ, nâu/đen, AI chưa chắc)"))
+                self.assertIn("U = xanh/vàng, R = đỏ, D = nâu/đen, X = chưa chắc", note)
+                for old in ("Hạt loại", "hạt loại", "Chưa chắc"):
+                    self.assertNotIn(old, note + window.detail.text())
                 # Dữ liệu đã lưu và file CSV không đổi: vẫn bốn nhóm, cột như trước.
                 self.assertEqual({lane: row for lane, row in window.store.stats(sid).items()},
                                  {1: {"U": 2, "D": 1, "R": 1, "X": 1}, 2: {"U": 0, "D": 0, "R": 3, "X": 1},
@@ -624,11 +640,12 @@ class SortingPlanScreenTests(unittest.TestCase):
             finally:
                 window.store.close()
 
-    def test_a_session_stored_before_the_plan_change_still_opens_with_sensible_numbers(self):
+    def test_sessions_stored_before_block2_hit_everything_still_open_with_sensible_numbers(self):
         import sqlite3
 
-        # Cơ sở dữ liệu do bản app trước tạo ra (cùng lược đồ), với trạng thái lệnh của kế hoạch cũ: hạt loại và hạt
-        # chưa chắc được khối 2 đánh (block2_ACT), hạt chín đi qua khối 2 (block2_PASS).
+        # Cơ sở dữ liệu do các bản app trước tạo ra (cùng lược đồ). Phiên 7: kế hoạch cũ 'D' - hạt nâu/đen và hạt chưa
+        # chắc được khối 2 đánh (block2_ACT), hạt đỏ đi qua khối 2 (block2_PASS). Phiên 8: kế hoạch 'R' - khối 2 chỉ
+        # đánh hạt đỏ, hạt nâu/đen và chưa chắc đi qua.
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "old.sqlite3"
             db = sqlite3.connect(path)
@@ -637,32 +654,46 @@ class SortingPlanScreenTests(unittest.TestCase):
             CREATE TABLE items(session_id INTEGER NOT NULL REFERENCES sessions(id),seq INTEGER NOT NULL,captured TEXT NOT NULL,track_id INTEGER NOT NULL,lane INTEGER NOT NULL,color TEXT NOT NULL,route TEXT NOT NULL,confidence REAL NOT NULL,probabilities TEXT NOT NULL,delivery TEXT NOT NULL DEFAULT 'preview',UNIQUE(session_id,seq),UNIQUE(session_id,track_id));
             CREATE TABLE hardware_events(id INTEGER PRIMARY KEY,session_id INTEGER REFERENCES sessions(id),recorded TEXT NOT NULL,message TEXT NOT NULL);
             INSERT INTO sessions VALUES(7,'Lô cũ','2026-10-08T09:00:00.000+07:00','2026-10-08T09:05:00.000+07:00','HARDWARE','STOPPED','{}');
+            INSERT INTO sessions VALUES(8,'Lô sáng nay','2026-10-09T09:00:00.000+07:00','2026-10-09T09:05:00.000+07:00','HARDWARE','STOPPED','{}');
             """)
             old = [(1, 1, "green", "U", "block1_ACT"), (2, 1, "brown", "D", "block2_ACT"), (3, 1, "red", "R", "block2_PASS"),
                    (4, 2, "red", "X", "block2_ACT"), (5, 2, "red", "R", "block2_PASS"), (6, 3, "black", "D", "unconfirmed")]
-            db.executemany(
-                "INSERT INTO items VALUES(7,?,'2026-10-08T09:01:00.000+07:00',?,?,?,?,0.9,'[0, 0, 1, 0, 0]',?)",
-                [(seq, seq, lane, color, route, delivery) for seq, lane, color, route, delivery in old])
+            ripe_only = [(1, 1, "green", "U", "block1_ACT"), (2, 1, "red", "R", "block2_ACT"), (3, 2, "brown", "D", "block2_PASS"),
+                         (4, 2, "red", "X", "block2_PASS"), (5, 3, "red", "R", "block2_ACT")]
+            for sid, items in ((7, old), (8, ripe_only)):
+                db.executemany(
+                    "INSERT INTO items VALUES(?,?,'2026-10-08T09:01:00.000+07:00',?,?,?,?,0.9,'[0, 0, 1, 0, 0]',?)",
+                    [(sid, seq, seq, lane, color, route, delivery) for seq, lane, color, route, delivery in items])
             db.commit()
             db.close()
             window = self._open(folder, "old.sqlite3")
             try:
-                self.assertEqual(window.history.rowCount(), 1)
-                # 6 hạt: 1 xanh/vàng, 2 chín, 3 hạt loại (2 nâu/đen + 1 chưa chắc).
+                self.assertEqual(window.history.rowCount(), 2)
+                # Phiên 7, 6 hạt: 1 xanh/vàng, 5 hạt chín (2 đỏ + 2 nâu/đen + 1 chưa chắc). Phiên 8, 5 hạt: 1 và 4.
                 self.assertEqual(self._row(window.history, 0),
-                                 ["7", "Lô cũ", "2026-10-08T09:00:00.000+07:00", "Chạy máy", "1", "2", "3", "6", "Đã dừng"])
+                                 ["8", "Lô sáng nay", "2026-10-09T09:00:00.000+07:00", "Chạy máy", "1", "4", "5", "Đã dừng"])
+                self.assertEqual(self._row(window.history, 1),
+                                 ["7", "Lô cũ", "2026-10-08T09:00:00.000+07:00", "Chạy máy", "1", "5", "6", "Đã dừng"])
+                # Chi tiết nói rõ phiên đó khối 2 CHƯA đánh hết: bao nhiêu hạt "chín" đã chạy tới cuối băng.
+                window.history.selectRow(1)
+                self.assertEqual(window.detail.text(),
+                                 "Làn 1: xanh/vàng 1, hạt chín 2 | Làn 2: xanh/vàng 0, hạt chín 2 | "
+                                 "Làn 3: xanh/vàng 0, hạt chín 1 | Làn 4: xanh/vàng 0, hạt chín 0\n"
+                                 "Phiên này chạy KẾ HOẠCH CŨ: khối 2 đã đánh 2 hạt (nâu/đen, chưa chắc, xanh/vàng sót "
+                                 "ở khối 1); 2 hạt đỏ chạy tới cuối băng.")
                 window.history.selectRow(0)
                 self.assertEqual(window.detail.text(),
-                                 "Làn 1: xanh/vàng 1, chín 1, loại 1 | Làn 2: xanh/vàng 0, chín 1, loại 1 | "
-                                 "Làn 3: xanh/vàng 0, chín 0, loại 1 | Làn 4: xanh/vàng 0, chín 0, loại 0\n"
-                                 "Phiên này chạy KẾ HOẠCH CŨ: khối 2 đã đánh 2 hạt loại (nâu/đen và chưa chắc), "
-                                 "hạt chín chạy tới cuối băng.")
-                # Ghi chú trên màn hình nói rõ số đếm là theo nhóm AI, và phiên cũ thì hạt rơi ở đâu.
+                                 "Làn 1: xanh/vàng 1, hạt chín 1 | Làn 2: xanh/vàng 0, hạt chín 2 | "
+                                 "Làn 3: xanh/vàng 0, hạt chín 1 | Làn 4: xanh/vàng 0, hạt chín 0\n"
+                                 "Phiên này chạy kế hoạch khối 2 CHỈ đánh hạt đỏ (2 hạt); "
+                                 "2 hạt nâu/đen và chưa chắc chạy tới cuối băng.")
+                # Ghi chú trên màn hình nói rõ số đếm là theo nhóm AI, và phiên cũ thì khác ở đâu.
                 self.assertIn("phiên chạy trước khi nạp firmware", window.history_note.text())
                 # Mở lại không sửa gì trong dữ liệu cũ: nhóm và trạng thái lệnh còn nguyên.
-                stored = [tuple(r) for r in window.store.db.execute("SELECT seq,lane,color,route,delivery FROM items ORDER BY seq")]
+                stored = [tuple(r) for r in window.store.db.execute(
+                    "SELECT seq,lane,color,route,delivery FROM items WHERE session_id=7 ORDER BY seq")]
                 self.assertEqual(stored, old)
-                self.assertEqual(window.store.sessions()[0]["status"], "STOPPED")
+                self.assertEqual([s["status"] for s in window.store.sessions()], ["STOPPED", "STOPPED"])
                 out = Path(folder) / "old.csv"
                 self.assertEqual(window.store.export_csv(7, out), 6)
                 with out.open(encoding="utf-8-sig", newline="") as f:
@@ -713,20 +744,36 @@ class SortingPlanScreenTests(unittest.TestCase):
         with patch.object(video_thread, "LatestCamera", Camera), patch.object(video_thread, "CoffeeAI", FakeAI):
             worker.run()
         ready = [line for line in logged if line.startswith("AI sẵn sàng")]
-        self.assertEqual(ready, ["AI sẵn sàng: xanh/vàng → khối 1; đỏ (chín) → khối 2; nâu/đen và chưa chắc → cuối băng."])
+        self.assertEqual(ready, ["AI sẵn sàng: xanh/vàng → khối 1; mọi hạt còn lại (hạt chín) → khối 2."])
 
 
 class BoardPlanCheckTests(unittest.TestCase):
-    """Chữ trên màn hình viết theo kế hoạch "khối 2 đánh hạt chín". Bo ESP32 có thể vẫn chạy kế hoạch cũ (chưa nạp lại
-    firmware, SORT_PLAN = 'D', firmware 4 làn). App phải tự nhận ra và không gọi sai tên thùng; chỉ báo, không dừng phiên."""
+    """Chữ trên màn hình viết theo kế hoạch 'T' (khối 2 đánh tất cả). Bo ESP32 có thể vẫn chạy kế hoạch khác (chưa nạp
+    lại firmware, SORT_PLAN = 'R' hoặc 'D', firmware 4 làn). App phải tự nhận ra và nói bằng chữ bo đó đang làm gì;
+    chỉ báo, không dừng phiên."""
 
     _open = SortingPlanScreenTests._open
     _fill = SortingPlanScreenTests._fill
     LANES = SortingPlanScreenTests.LANES
-    NEW_BOOT = "<INFO:3LAN:A:KHOI2_DANH_CHIN:go H de xem lenh thu tay>"
-    NEW_ARM = "<INFO:3LAN:A:KHOI2_DANH_CHIN>"
-    OLD_PLAN_BOOT = "<INFO:3LAN:A:KHOI2_DANH_LOAI:go H de xem lenh thu tay>"
-    YESTERDAY_BOOT = "<INFO:3LAN:A:go H de xem lenh thu tay>"
+    LANE_DETAIL = SortingPlanScreenTests.LANE_DETAIL
+    T_BOOT = "<INFO:3LAN:A:KHOI2_DANH_TAT_CA:go H de xem lenh thu tay>"
+    T_ARM = "<INFO:3LAN:A:KHOI2_DANH_TAT_CA>"
+    R_BOOT = "<INFO:3LAN:A:KHOI2_DANH_CHIN:go H de xem lenh thu tay>"
+    R_ARM = "<INFO:3LAN:A:KHOI2_DANH_CHIN>"
+    D_BOOT = "<INFO:3LAN:A:KHOI2_DANH_LOAI:go H de xem lenh thu tay>"
+    NO_PLAN_BOOT = "<INFO:3LAN:A:go H de xem lenh thu tay>"       # firmware 3 làn trước 09/10/2026: không ghi kế hoạch
+    TITLES = {
+        "R": "ESP32 CHẠY KẾ HOẠCH KHÁC:  KHỐI 2 CHỈ ĐÁNH HẠT ĐỎ  →  NÂU/ĐEN VÀ CHƯA CHẮC CHẠY TỚI CUỐI BĂNG",
+        "D": "ESP32 CHẠY KẾ HOẠCH CŨ:  KHỐI 2 ĐÁNH NÂU/ĐEN VÀ CHƯA CHẮC  →  HẠT ĐỎ CHẠY TỚI CUỐI BĂNG",
+    }
+    WARNINGS = {"R": "CẢNH BÁO: ESP32 đang chạy KẾ HOẠCH KHÁC ", "D": "CẢNH BÁO: ESP32 đang chạy KẾ HOẠCH CŨ "}
+    NOTES = {
+        "R": "ESP32 ĐANG CHẠY KẾ HOẠCH KHÁC: khối 2 chỉ đánh hạt đỏ; hạt nâu/đen và hạt AI chưa chắc chạy tới cuối băng.",
+        "D": "ESP32 ĐANG CHẠY KẾ HOẠCH CŨ: khối 2 đánh hạt nâu/đen và hạt AI chưa chắc, KHÔNG đánh hạt đỏ; "
+             "hạt đỏ chạy tới cuối băng.",
+    }
+    # Dòng app ghi MỘT lần khi bo không in <INFO:3LAN:...> ngay sau <ARMED:...> (firmware cũ không reset, firmware 4 làn).
+    UNNAMED = "CHÚ Ý: ESP32 không tự báo kế hoạch (không có dòng <INFO:3LAN:...> ngay sau <ARMED:...>)"
 
     @staticmethod
     def _log(window):
@@ -743,25 +790,31 @@ class BoardPlanCheckTests(unittest.TestCase):
     def test_info_line_of_the_firmware_tells_the_plan(self):
         import gui
 
-        self.assertEqual(gui.board_plan_from_info(self.NEW_BOOT), "R")
-        self.assertEqual(gui.board_plan_from_info(self.NEW_ARM), "R")          # dòng in sau mỗi lần ARM
+        self.assertEqual(gui.board_plan_from_info(self.T_BOOT), "T")
+        self.assertEqual(gui.board_plan_from_info(self.T_ARM), "T")           # dòng in sau mỗi lần ARM
+        self.assertEqual(gui.board_plan_from_info("<INFO:3LAN:B:KHOI2_DANH_TAT_CA>"), "T")
+        self.assertEqual(gui.board_plan_from_info(self.R_BOOT), "R")          # SORT_PLAN = 'R'
+        self.assertEqual(gui.board_plan_from_info(self.R_ARM), "R")
         self.assertEqual(gui.board_plan_from_info("<INFO:3LAN:B:KHOI2_DANH_CHIN>"), "R")
-        self.assertEqual(gui.board_plan_from_info(self.OLD_PLAN_BOOT), "D")    # SORT_PLAN = 'D'
+        self.assertEqual(gui.board_plan_from_info(self.D_BOOT), "D")          # SORT_PLAN = 'D'
         self.assertEqual(gui.board_plan_from_info("<INFO:3LAN:A:KHOI2_DANH_LOAI>"), "D")
-        self.assertEqual(gui.board_plan_from_info(self.YESTERDAY_BOOT), "D")   # firmware trước 09/10: không ghi kế hoạch
-        for other in ("<INFO:HAT_DI:K1:min=2900:max=3100:n=4>", "<INFO:CANH_BAO:CHUA_DAT_MIN_MAX:KHOI2_DANH_CHIN>",
-                      "<READY:COFFEE2>", "<ARMED:5>", "KE HOACH R: khoi 1 danh hat XANH", ""):
+        self.assertEqual(gui.board_plan_from_info(self.NO_PLAN_BOOT), "D")    # firmware không ghi kế hoạch = kế hoạch cũ
+        for other in ("<INFO:HAT_DI:K1:min=2900:max=3100:n=4>", "<INFO:CANH_BAO:CHUA_DAT_MIN_MAX:KHOI2_DANH_TAT_CA>",
+                      "<READY:COFFEE2>", "<ARMED:5>",
+                      "KE HOACH T: khoi 1 danh hat XANH | khoi 2 danh TAT CA (KHOI2_DANH_TAT_CA) | cuoi bang TRONG", ""):
             self.assertIsNone(gui.board_plan_from_info(other), other)
 
-    def test_one_block2_report_tells_the_plan_for_every_group(self):
+    def test_only_a_block2_pass_report_tells_that_the_board_runs_another_plan(self):
         import gui
 
-        # Kế hoạch "R": khối 2 hẹn phát (WAIT / ACT / SKIP) chỉ cho lệnh R, lệnh khác PASS. Kế hoạch cũ: ngược lại.
+        # Kế hoạch 'T': khối 2 hẹn phát (WAIT / ACT / SKIP) cho mọi lệnh và không bao giờ PASS. Vậy chỉ dòng PASS của
+        # khối 2 mới nói được bo chạy kế hoạch khác: hạt đỏ đi qua = kế hoạch cũ; hạt nâu/đen, chưa chắc đi qua = 'R'.
         expected = {
-            ("R", "WAIT"): "R", ("R", "ACT"): "R", ("R", "SKIP"): "R", ("R", "PASS"): "D",
-            ("D", "WAIT"): "D", ("D", "ACT"): "D", ("D", "SKIP"): "D", ("D", "PASS"): "R",
-            ("X", "WAIT"): "D", ("X", "ACT"): "D", ("X", "SKIP"): "D", ("X", "PASS"): "R",
-            ("U", "WAIT"): "D", ("U", "ACT"): "D", ("U", "SKIP"): "D", ("U", "PASS"): "R",
+            ("R", "PASS"): "D", ("D", "PASS"): "R", ("X", "PASS"): "R", ("U", "PASS"): None,
+            ("R", "WAIT"): None, ("R", "ACT"): None, ("R", "SKIP"): None,
+            ("D", "WAIT"): None, ("D", "ACT"): None, ("D", "SKIP"): None,
+            ("X", "WAIT"): None, ("X", "ACT"): None, ("X", "SKIP"): None,
+            ("U", "WAIT"): None, ("U", "ACT"): None, ("U", "SKIP"): None,
         }
         for (route, action), plan in expected.items():
             self.assertEqual(gui.board_plan_from_event(route, "block2_" + action), plan, (route, action))
@@ -770,10 +823,11 @@ class BoardPlanCheckTests(unittest.TestCase):
                            "block2_EXPIRED", "accepted", "pending", "preview", "unconfirmed"):
                 self.assertIsNone(gui.board_plan_from_event(route, silent), (route, silent))
 
-    def test_old_plan_board_turns_title_and_footnote_into_a_warning_without_stopping(self):
+    def test_board_on_another_plan_turns_title_and_footnote_into_a_warning_without_stopping(self):
         import gui
 
-        for line in (self.YESTERDAY_BOOT, self.OLD_PLAN_BOOT):
+        # (dòng của bo, kế hoạch): firmware không ghi kế hoạch, SORT_PLAN = 'D', SORT_PLAN = 'R' (lúc khởi động / sau ARM)
+        for line, plan in ((self.NO_PLAN_BOOT, "D"), (self.D_BOOT, "D"), (self.R_BOOT, "R"), (self.R_ARM, "R")):
             with self.subTest(line=line), tempfile.TemporaryDirectory() as folder:
                 window = self._open(folder)
                 try:
@@ -781,22 +835,36 @@ class BoardPlanCheckTests(unittest.TestCase):
                     window.on_response("<READY:COFFEE2>")
                     self.assertEqual(window.plan_title.text(), gui.PLAN_TITLE)
                     window.on_response(line)
-                    self.assertEqual(window.plan_title.text(),
-                                     "ESP32 CHẠY KẾ HOẠCH CŨ:  KHỐI 1: XANH/VÀNG   →   KHỐI 2: HẠT LOẠI   →   CUỐI BĂNG: HẠT CHÍN")
+                    self.assertEqual(window.board_plan, plan)
+                    # Tiêu đề đỏ nói bằng chữ bo đó đang làm gì.
+                    self.assertEqual(window.plan_title.text(), self.TITLES[plan])
+                    self.assertEqual(gui.OTHER_PLAN_TITLE[plan], self.TITLES[plan])
                     self.assertIn("background:#bb3333", window.plan_title.styleSheet())
                     note = window.plan_note.text()
-                    self.assertIn("ESP32 ĐANG CHẠY KẾ HOẠCH CŨ: khối 2 đánh cả hai, hạt chín chạy tới cuối băng.", note)
-                    self.assertNotIn("không bị khối nào đánh", note)
+                    self.assertIn(self.NOTES[plan], note)
+                    self.assertNotIn("khối 2 đánh hết", note)
+                    self.assertNotIn("khối 2 đánh mọi thứ", note)   # câu của kế hoạch 'T' không đúng với bo này
                     self.assertTrue(note.startswith("Đếm theo AI tại vạch camera."))
                     self.assertIn("Làm trống băng trước khi chạy lại", note)
                     log = self._log(window)
                     # Dòng của ESP32 vẫn hiện nguyên văn, ngay sau đó là MỘT dòng cảnh báo bằng chữ.
                     self.assertEqual(log[1], line)
-                    self.assertTrue(log[2].startswith("CẢNH BÁO: ESP32 đang chạy KẾ HOẠCH CŨ (ESP32 tự báo)"), log[2])
-                    self.assertIn("nạp firmware 3 làn mới (SORT_PLAN = 'R')", log[2])
+                    self.assertTrue(log[2].startswith(self.WARNINGS[plan] + "(ESP32 tự báo)"), log[2])
+                    self.assertIn("chạy tới cuối băng", log[2])
+                    self.assertIn("nạp firmware 3 làn mới (SORT_PLAN = 'T')", log[2])
+                    if plan == "D":
+                        # Bo kế hoạch cũ còn đánh hạt không có lệnh AI và hạt xanh sót ở khối 1: không viết "chỉ đánh".
+                        # Điều chắc chắn và quan trọng: nó KHÔNG đánh hạt đỏ.
+                        for shown in (window.plan_title.text(), note, log[2]):
+                            self.assertNotIn("CHỈ", shown)
+                            self.assertNotIn("chỉ đánh", shown)
+                        self.assertIn("KHÔNG đánh hạt đỏ", note)
+                        self.assertIn("KHÔNG đánh hạt đỏ; hạt đỏ chạy tới cuối băng", log[2])
                     window.on_response(line)
                     window.on_delivery(self._seq(window, "D"), "block2_ACT")
+                    window.on_delivery(self._seq(window, "R"), "block2_PASS")
                     self.assertEqual(sum(l.startswith("CẢNH BÁO") for l in self._log(window)), 1)
+                    self.assertEqual(window.board_plan, plan)
                     # Chỉ báo: phiên không bị dừng, dòng của ESP32 vẫn được lưu, trạng thái lệnh vẫn được ghi.
                     self.assertFalse(window.stopping)
                     self.assertEqual(window.session_id, sid)
@@ -811,38 +879,43 @@ class BoardPlanCheckTests(unittest.TestCase):
                     window.session_id = None
                     window.store.close()
 
-    def test_new_plan_board_is_confirmed_once_and_the_screen_stays_as_it_is(self):
+    def test_board_on_plan_t_is_confirmed_once_and_the_screen_stays_as_it_is(self):
         import gui
 
         with tempfile.TemporaryDirectory() as folder:
             window = self._open(folder)
             try:
                 self._session(window)
-                window.on_response(self.NEW_BOOT)
+                window.on_response(self.T_BOOT)
                 window.on_response("<ARMED:77>")
-                window.on_response(self.NEW_ARM)   # in lại sau ARM: không báo lần hai
-                warning = "<INFO:CANH_BAO:CHUA_DAT_MIN_MAX:hat co the bi danh nham thung, xem dau file .ino>"
+                window.on_response(self.T_ARM)   # in lại sau ARM: không báo lần hai
+                warning = "<INFO:CANH_BAO:CHUA_DAT_MIN_MAX:khoi 1 co the danh nham hat khong xanh hoac bo sot hat xanh>"
                 window.on_response(warning)
-                window.on_delivery(self._seq(window, "R"), "block2_WAIT")
+                # Khối 2 đánh mọi nhóm: không phản hồi nào làm màn hình đổi ý.
+                for route, status in (("R", "block2_WAIT"), ("D", "block2_ACT"), ("X", "block2_SKIP"), ("U", "block2_ACT")):
+                    window.on_delivery(self._seq(window, route), status)
                 log = self._log(window)
                 self.assertEqual(log, [
-                    self.NEW_BOOT,
-                    "ESP32 chạy kế hoạch KHỐI 2 ĐÁNH HẠT CHÍN, khớp với màn hình (ESP32 tự báo).",
-                    "<ARMED:77>", self.NEW_ARM, warning])
+                    self.T_BOOT,
+                    "ESP32 chạy kế hoạch KHỐI 2 ĐÁNH TẤT CẢ, khớp với màn hình (ESP32 tự báo).",
+                    "<ARMED:77>", self.T_ARM, warning])
+                self.assertEqual(window.plan_title.text(), "KHỐI 1: XANH/VÀNG → KHỐI 2: HẠT CHÍN")
                 self.assertEqual(window.plan_title.text(), gui.PLAN_TITLE)
                 self.assertNotIn("background", window.plan_title.styleSheet())
-                self.assertIn("cả hai không bị khối nào đánh, chạy tới cuối băng.", window.plan_note.text())
-                self.assertEqual(window.board_plan, "R")
+                self.assertIn("khối 2 đánh hết. File CSV vẫn ghi riêng 4 nhóm của AI.", window.plan_note.text())
+                self.assertEqual(window.board_plan, "T")
             finally:
                 window.session_id = None
                 window.store.close()
 
-    def test_board_that_prints_no_info_line_is_recognised_from_its_first_block2_report(self):
+    def test_board_that_prints_no_info_line_is_recognised_from_its_first_block2_pass_report(self):
         import gui
 
-        # Bo không reset khi mở cổng, hoặc firmware 4 làn: không có dòng INFO nào. (nhóm, phản hồi khối 2) -> kế hoạch.
-        cases = [("R", "block2_PASS", "D"), ("D", "block2_WAIT", "D"), ("X", "block2_ACT", "D"), ("U", "block2_SKIP", "D"),
-                 ("R", "block2_WAIT", "R"), ("D", "block2_PASS", "R"), ("X", "block2_PASS", "R")]
+        # Bo không reset khi mở cổng, hoặc firmware 4 làn: không có dòng INFO nào. (nhóm, phản hồi khối 2) -> kế hoạch;
+        # None = phản hồi đó đúng với 'T' (khối 2 đánh hạt đó), màn hình giữ nguyên và không ghi gì.
+        cases = [("R", "block2_PASS", "D"), ("D", "block2_PASS", "R"), ("X", "block2_PASS", "R"),
+                 ("D", "block2_WAIT", None), ("X", "block2_ACT", None), ("U", "block2_SKIP", None),
+                 ("R", "block2_WAIT", None), ("R", "block2_ACT", None)]
         for route, status, plan in cases:
             with self.subTest(route=route, status=status), tempfile.TemporaryDirectory() as folder:
                 window = self._open(folder)
@@ -851,24 +924,86 @@ class BoardPlanCheckTests(unittest.TestCase):
                     seq = self._seq(window, route)
                     for early in ("accepted", "block1_PASS", "block2_EXPIRED"):   # chưa nói gì về kế hoạch
                         window.on_delivery(seq, early)
-                    window.on_delivery(999, "block2_ACT")                       # seq không có trong phiên: bỏ qua
+                    window.on_delivery(999, "block2_PASS")                      # seq không có trong phiên: bỏ qua
                     self.assertIsNone(window.board_plan)
                     self.assertEqual(self._log(window), [])
                     window.on_delivery(seq, status)
                     self.assertEqual(window.board_plan, plan)
                     log = self._log(window)
-                    self.assertEqual(len(log), 1)
-                    why = f"(khối 2 trả lời {status[7:]} cho lệnh nhóm {route})"
-                    if plan == "D":
-                        self.assertTrue(log[0].startswith("CẢNH BÁO: ESP32 đang chạy KẾ HOẠCH CŨ " + why), log[0])
-                        self.assertEqual(window.plan_title.text(), gui.OLD_PLAN_TITLE)
-                    else:
-                        self.assertEqual(log[0], "ESP32 chạy kế hoạch KHỐI 2 ĐÁNH HẠT CHÍN, khớp với màn hình " + why + ".")
+                    if plan is None:
+                        self.assertEqual(log, [])
                         self.assertEqual(window.plan_title.text(), gui.PLAN_TITLE)
+                        self.assertEqual(window.plan_title.styleSheet(), gui.PLAN_TITLE_STYLE)
+                    else:
+                        self.assertEqual(len(log), 1)
+                        why = f"(khối 2 trả lời {status[7:]} cho lệnh nhóm {route})"
+                        self.assertTrue(log[0].startswith(self.WARNINGS[plan] + why), log[0])
+                        self.assertEqual(window.plan_title.text(), self.TITLES[plan])
+                        self.assertIn("background:#bb3333", window.plan_title.styleSheet())
                     self.assertEqual(window.store.db.execute(
                         "SELECT delivery FROM items WHERE session_id=? AND seq=?", (window.session_id, seq)).fetchone()[0],
                         status)
                     self.assertFalse(window.stopping)
+                finally:
+                    window.session_id = None
+                    window.store.close()
+
+    def test_board_that_names_no_plan_after_armed_gets_one_log_line(self):
+        import gui
+
+        # Firmware 3 làn từ 09/10/2026 in <INFO:3LAN:...> ngay sau <ARMED:...>. Bo mang firmware cũ hơn mà không reset
+        # khi mở cổng (hoặc firmware 4 làn) không in gì: trước đây nhật ký im lặng và tiêu đề vẫn xanh cho tới khi
+        # hạt đỏ đầu tiên đi qua khối 2. Nay có MỘT dòng nói rõ, ngay sau ARMED; phiên không bị dừng.
+        with tempfile.TemporaryDirectory() as folder:
+            window = self._open(folder)
+            try:
+                sid = self._session(window)
+                self.assertIsNone(window.plan_line)
+                window.on_response("<READY:COFFEE2>")
+                window.on_response("<PONG>")
+                window.on_response("<ACK_CFG:8>")
+                self.assertEqual(self._log(window), ["<READY:COFFEE2>"])       # chưa ARMED: chưa nói gì
+                window.on_response("<ARMED:77>")
+                self.assertEqual(self._log(window), ["<READY:COFFEE2>", "<ARMED:77>"])
+                window.on_response("<PONG>")                                    # dòng kế tiếp không phải <INFO:3LAN:...>
+                log = self._log(window)
+                self.assertEqual(len(log), 3)
+                self.assertEqual(log[2], gui.PLAN_UNNAMED_LOG)
+                self.assertTrue(log[2].startswith(self.UNNAMED), log[2])
+                self.assertIn("KHÔNG mang firmware 3 làn “khối 2 đánh hết”", log[2])
+                self.assertIn("nạp firmware 3 làn mới (SORT_PLAN = 'T')", log[2])
+                # Một lần mỗi phiên, kể cả khi ARMED tới lần nữa (app gửi lại ARM) và các dòng khác theo sau.
+                for line in ("<ACK_ITEM:77:1>", "<ARMED:77>", "<PONG>", "<EVENT:77:1:1:PASS>", "<NOTE:NOITEM:2:1:1>"):
+                    window.on_response(line)
+                self.assertEqual(sum(l.startswith("CHÚ Ý") for l in self._log(window)), 1)
+                # Chưa biết kế hoạch: tiêu đề giữ nguyên, không dừng phiên, không báo lỗi.
+                self.assertIsNone(window.board_plan)
+                self.assertEqual(window.plan_title.text(), gui.PLAN_TITLE)
+                self.assertEqual(window.plan_title.styleSheet(), gui.PLAN_TITLE_STYLE)
+                self.assertFalse(window.stopping)
+                self.assertEqual(window.session_id, sid)
+                self.assertFalse(any(l.startswith("LỖI") for l in self._log(window)))
+                # Hạt đỏ đầu tiên đi qua khối 2 vẫn đổi tiêu đề sang cảnh báo đỏ như trước.
+                window.on_delivery(self._seq(window, "R"), "block2_PASS")
+                self.assertEqual(window.board_plan, "D")
+                self.assertEqual(window.plan_title.text(), self.TITLES["D"])
+            finally:
+                window.session_id = None
+                window.store.close()
+        # Bo tự báo kế hoạch thì không có dòng đó: (các dòng trước ARMED, dòng ngay sau ARMED, kế hoạch).
+        for before, after, plan in (((), self.T_ARM, "T"),                       # bản mới, bo không reset
+                                    ((self.T_BOOT,), self.T_ARM, "T"),           # bản mới, bo reset khi mở cổng
+                                    ((), self.R_ARM, "R"),                       # bản hôm 09/10
+                                    ((self.NO_PLAN_BOOT,), "<PONG>", "D"),       # bản cũ hơn, bo reset: đã cảnh báo đỏ
+                                    ((self.D_BOOT,), "<INFO:3LAN:A:KHOI2_DANH_LOAI>", "D")):
+            with self.subTest(before=before, after=after), tempfile.TemporaryDirectory() as folder:
+                window = self._open(folder)
+                try:
+                    self._session(window)
+                    for line in ("<READY:COFFEE2>",) + before + ("<ARMED:77>", after, "<PONG>", "<ACK_ITEM:77:1>"):
+                        window.on_response(line)
+                    self.assertEqual(window.board_plan, plan)
+                    self.assertFalse(any(l.startswith("CHÚ Ý") for l in self._log(window)), self._log(window))
                 finally:
                     window.session_id = None
                     window.store.close()
@@ -908,13 +1043,15 @@ class BoardPlanCheckTests(unittest.TestCase):
             window = self._open(folder)
             try:
                 self._session(window)
-                window.on_response(self.YESTERDAY_BOOT)
-                self.assertEqual(window.plan_title.text(), gui.OLD_PLAN_TITLE)
+                window.on_response("<ARMED:77>")
+                window.on_response(self.R_ARM)
+                self.assertEqual(window.plan_title.text(), self.TITLES["R"])
+                self.assertEqual(window.plan_line, "done")
                 # Cảnh báo ở nguyên sau khi phiên kết thúc, cho tới lần BẮT ĐẦU sau.
                 window.stopping = True
                 window._finish_stop()
                 self.assertIsNone(window.session_id)
-                self.assertEqual(window.plan_title.text(), gui.OLD_PLAN_TITLE)
+                self.assertEqual(window.plan_title.text(), self.TITLES["R"])
                 model = data / "model.onnx"
                 model.write_bytes(b"x")
                 window.detector.setText(str(model))
@@ -926,9 +1063,10 @@ class BoardPlanCheckTests(unittest.TestCase):
                     window.start_system()
                 self.assertIsNotNone(window.session_id)
                 self.assertIsNone(window.board_plan)
+                self.assertIsNone(window.plan_line)      # phiên mới lại chờ dòng <INFO:3LAN:...> sau ARMED
                 self.assertEqual(window.plan_title.text(), gui.PLAN_TITLE)
                 self.assertEqual(window.plan_title.styleSheet(), gui.PLAN_TITLE_STYLE)
-                self.assertIn("cả hai không bị khối nào đánh, chạy tới cuối băng.", window.plan_note.text())
+                self.assertIn("khối 2 đánh hết. File CSV vẫn ghi riêng 4 nhóm của AI.", window.plan_note.text())
                 window._stop("STOPPED")
                 window._finish_stop()
                 self.assertIsNone(window.session_id)
@@ -937,46 +1075,77 @@ class BoardPlanCheckTests(unittest.TestCase):
                 window.view_timer.stop()
                 window.store.close()
 
-    def test_history_detail_says_which_group_block2_hit_in_that_session(self):
+    def test_history_detail_says_what_block2_did_in_that_session(self):
         import gui
 
         self.assertEqual(gui.session_plan_text([]), "")
         self.assertEqual(gui.session_plan_text([("R", "preview", 5), ("D", "unconfirmed", 2), ("U", "block1_ACT", 3)]), "")
+        # Khối 2 đánh hết (kế hoạch 'T'): mọi nhóm đều có phát ở khối 2, không nhóm nào đi qua.
+        self.assertEqual(gui.session_plan_text([("R", "block2_ACT", 6), ("D", "block2_ACT", 7), ("X", "block2_ACT", 9),
+                                                ("U", "block2_ACT", 1), ("U", "block1_ACT", 5)]),
+                         "Khối 2 đã đánh 23 hạt; không hạt nào được cho đi qua khối 2.")
+        # "Không hạt nào được cho đi qua" không có nghĩa là không hạt nào tới cuối băng: lệnh không có xác nhận đã
+        # đánh (khối 2 bỏ phát vì solenoid bận, lệnh hết hạn, phiên dừng giữa chừng) được đếm riêng, mọi nhóm.
+        self.assertEqual(gui.session_plan_text([("R", "block2_ACT", 6), ("D", "block2_ACT", 7), ("X", "block2_ACT", 9),
+                                                ("U", "block2_ACT", 1), ("R", "unconfirmed", 2), ("U", "unconfirmed", 1),
+                                                ("U", "block1_ACT", 5)]),
+                         "Khối 2 đã đánh 23 hạt; không hạt nào được cho đi qua khối 2. 3 " + UNCONFIRMED)
+        # Trạng thái của phiên CÒN ĐANG CHẠY (chưa thành "unconfirmed") không được đếm là thiếu xác nhận.
+        self.assertEqual(gui.session_plan_text([("R", "block2_ACT", 6), ("R", "block2_WAIT", 1), ("D", "pending", 1),
+                                                ("X", "block2_SKIP", 1), ("R", "preview", 4)]),
+                         "Khối 2 đã đánh 6 hạt; không hạt nào được cho đi qua khối 2.")
+        # Kế hoạch 'R' (firmware sáng 09/10/2026): chỉ hạt đỏ bị đánh.
         self.assertEqual(gui.session_plan_text([("R", "block2_ACT", 6), ("R", "unconfirmed", 1), ("D", "block2_PASS", 7),
                                                 ("X", "block2_PASS", 9), ("U", "block1_ACT", 5)]),
-                         "Khối 2 đã đánh 6 hạt chín (kế hoạch khối 2 đánh hạt chín).")
+                         "Phiên này chạy kế hoạch khối 2 CHỈ đánh hạt đỏ (6 hạt); "
+                         "16 hạt nâu/đen và chưa chắc chạy tới cuối băng.")
+        # Kế hoạch cũ 'D': hạt nâu/đen và chưa chắc bị đánh, hạt đỏ đi qua.
         self.assertEqual(gui.session_plan_text([("D", "block2_ACT", 7), ("X", "block2_ACT", 9), ("U", "block2_ACT", 1),
                                                 ("R", "block2_PASS", 7), ("U", "block1_ACT", 5)]),
-                         "Phiên này chạy KẾ HOẠCH CŨ: khối 2 đã đánh 16 hạt loại (nâu/đen và chưa chắc), "
-                         "hạt chín chạy tới cuối băng.")
+                         "Phiên này chạy KẾ HOẠCH CŨ: khối 2 đã đánh 17 hạt (nâu/đen, chưa chắc, xanh/vàng sót ở khối 1); "
+                         "7 hạt đỏ chạy tới cuối băng.")
         # Dữ liệu mâu thuẫn (không thể có với một firmware): không khẳng định gì.
-        self.assertEqual(gui.session_plan_text([("R", "block2_ACT", 1), ("D", "block2_ACT", 1)]), "")
+        self.assertEqual(gui.session_plan_text([("R", "block2_PASS", 1), ("D", "block2_PASS", 1)]), "")
         with tempfile.TemporaryDirectory() as folder:
             window = self._open(folder)
             try:
                 store = window.store
-                new = self._fill(store, "Kế hoạch mới", "HARDWARE")
+                everything = self._fill(store, "Đánh hết", "HARDWARE")
+                red = self._fill(store, "Chỉ hạt đỏ", "HARDWARE")
                 old = self._fill(store, "Kế hoạch cũ", "HARDWARE")
                 seen = self._fill(store, "Xem AI", "PREVIEW")
-                for sid, hit in ((new, "R"), (old, "DX")):
+                missed = self._fill(store, "Đánh hết, sót 3", "HARDWARE")
+                for sid, hit in ((everything, "RDX"), (red, "R"), (old, "DX"), (missed, "RDX")):
                     for seq, route in store.db.execute("SELECT seq,route FROM items WHERE session_id=?", (sid,)).fetchall():
                         store.delivered(sid, seq, "block1_ACT" if route == "U" else
                                         "block2_ACT" if route in hit else "block2_PASS")
-                for sid in (new, old, seen):
+                # Phiên "Đánh hết, sót 3": khối 2 bỏ phát một hạt đỏ (solenoid bận), một lệnh nâu/đen hết hạn ở khối 2,
+                # một hạt xanh bị khối 1 bỏ phát rồi phiên dừng. Khi phiên kết thúc cả ba thành "unconfirmed".
+                for route, status in (("R", "block2_SKIP"), ("D", "block2_EXPIRED"), ("U", "block1_SKIP")):
+                    seq = store.db.execute("SELECT MIN(seq) FROM items WHERE session_id=? AND route=?",
+                                           (missed, route)).fetchone()[0]
+                    store.delivered(missed, seq, status)
+                for sid in (everything, red, old, seen, missed):
                     store.end_session(sid, "STOPPED")
+                self.assertEqual(store.db.execute(
+                    "SELECT COUNT(*) FROM items WHERE session_id=? AND delivery='unconfirmed'", (missed,)).fetchone()[0], 3)
                 window.refresh_history()
-                lanes = ("Làn 1: xanh/vàng 2, chín 1, loại 2 | Làn 2: xanh/vàng 0, chín 3, loại 1 | "
-                         "Làn 3: xanh/vàng 1, chín 0, loại 4 | Làn 4: xanh/vàng 0, chín 0, loại 0")
+                lanes = self.LANE_DETAIL
                 expected = {
-                    "Kế hoạch mới": lanes + "\nKhối 2 đã đánh 4 hạt chín (kế hoạch khối 2 đánh hạt chín).",
-                    "Kế hoạch cũ": lanes + "\nPhiên này chạy KẾ HOẠCH CŨ: khối 2 đã đánh 7 hạt loại (nâu/đen và chưa chắc), "
-                                           "hạt chín chạy tới cuối băng.",
+                    "Đánh hết": lanes + "\nKhối 2 đã đánh 11 hạt; không hạt nào được cho đi qua khối 2.",
+                    "Chỉ hạt đỏ": lanes + "\nPhiên này chạy kế hoạch khối 2 CHỈ đánh hạt đỏ (4 hạt); "
+                                          "7 hạt nâu/đen và chưa chắc chạy tới cuối băng.",
+                    "Kế hoạch cũ": lanes + "\nPhiên này chạy KẾ HOẠCH CŨ: khối 2 đã đánh 7 hạt (nâu/đen, chưa chắc, "
+                                           "xanh/vàng sót ở khối 1); 4 hạt đỏ chạy tới cuối băng.",
                     "Xem AI": lanes,
+                    "Đánh hết, sót 3": lanes + "\nKhối 2 đã đánh 9 hạt; không hạt nào được cho đi qua khối 2. 3 " + UNCONFIRMED,
                 }
-                self.assertEqual(window.history.rowCount(), 3)
+                self.assertEqual(window.history.rowCount(), 5)
                 for r in range(window.history.rowCount()):
                     window.history.selectRow(r)
                     self.assertEqual(window.detail.text(), expected[window.history.item(r, 1).text()])
+                    # Bốn phiên cùng hạt: cùng số trên bảng, dù khối 2 đã làm khác nhau.
+                    self.assertEqual([window.history.item(r, c).text() for c in (4, 5, 6)], ["3", "11", "14"])
             finally:
                 window.store.close()
 

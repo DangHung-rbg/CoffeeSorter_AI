@@ -218,7 +218,7 @@ class VideoAIThread(QThread):
             self.camera_status_signal.emit(True)
             self.ready_signal.emit()
             self.log_signal.emit(
-                "AI sẵn sàng: xanh/vàng → khối 1; đỏ (chín) → khối 2; nâu/đen và chưa chắc → cuối băng."
+                "AI sẵn sàng: xanh/vàng → khối 1; mọi hạt còn lại (hạt chín) → khối 2."
             )
             sequence = 0
             when = None

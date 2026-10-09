@@ -3,10 +3,11 @@
 // Tung ham duoi day co mot ban cung ten, cung cac buoc, viet bang Python de chay duoc tren may
 // khong co g++ (mo hinh Python cua sorter_core3.h). Ban Python chi kiem tra LOGIC; file nay moi
 // kiem tra chinh ma C++.
-// HAI KE HOACH PHAN LOAI: 24 tinh huong dau (viet truoc 09/10/2026) chay o KE HOACH CU (khoi 2 danh
-// D / X) va khong bi sua; 14 tinh huong khong phu thuoc ke hoach chay lai o KE HOACH MOI (khoi 2 danh
-// R); cac ham ripe_* la tinh huong rieng cua ke hoach moi, trong do ba ham ripe_limit_* ghi lai cac GIOI HAN da
-// biet (hat khong chin bi danh vao thung hat chin khi thu tu trong lan bi lech). Xem main().
+// BA KE HOACH PHAN LOAI: 24 tinh huong dau (viet truoc 09/10/2026) chay o KE HOACH 'D' (khoi 2 danh
+// D / X) va khong bi sua; 14 tinh huong khong phu thuoc ke hoach chay lai o KE HOACH 'R' (khoi 2 danh
+// R) va o KE HOACH 'T' (khoi 2 danh tat ca, mac dinh cua firmware); cac ham ripe_* la tinh huong rieng cua ke
+// hoach 'R', trong do ba ham ripe_limit_* ghi lai cac GIOI HAN da biet (hat khong chin bi danh vao thung hat chin
+// khi thu tu trong lan bi lech); cac ham t_* la tinh huong rieng cua ke hoach 'T'. Xem main().
 #include <algorithm>
 #include <cassert>
 #include <initializer_list>
@@ -36,8 +37,10 @@ Nts notes;
 Times noteTimes;
 Strs faults;
 long clockMs = -1;
-// Ke hoach ma make() tao ra: false = ke hoach CU (khoi 2 danh D / X), true = ke hoach MOI (khoi 2 danh R).
+// Ke hoach ma make() tao ra: false = ke hoach 'D' (khoi 2 danh D / X), true = ke hoach 'R' (khoi 2 danh R).
 bool planRipe = false;
+// true = ke hoach 'T' (khoi 2 danh tat ca; block2HitsAll thang block2HitsRipe).
+bool planAll = false;
 
 void output(uint8_t i, bool on) { if (on && !levels[i]) ++pulses[i]; levels[i] = on; }
 void event(uint32_t seq, uint8_t stage, const char* action) { events.push_back({seq, stage, action}); }
@@ -53,6 +56,7 @@ SorterCore3 make(bool strict = false, bool armed = true) {
   clockMs = -1;
   SorterCore3 s;
   s.strict = strict;
+  s.block2HitsAll = planAll;
   s.block2HitsRipe = planRipe;
   s.output = output; s.event = event; s.note = note; s.fault = fault;
   if (armed) s.arm();
@@ -1064,10 +1068,413 @@ void ripe_block2_fires_only_for_ripe_items() {
   }
 }
 
+// ------------------------------------------------------------------ KE HOACH 'T' (khoi 2 danh TAT CA)
+// Moi ham t_* tao may bang makeAll(). Bat bien can giu: moi lan cam bien khoi 2 thay vat khi dang ARM la mot
+// phat cho solenoid khoi 2 cua lan do (tru khi solenoid con ban); khoi 1 khong doi.
+// Tung ham co ban cung ten trong mo hinh Python (fw5/model/run_scenarios.py).
+SorterCore3 makePlan(bool strict, bool ripe, bool all) {
+  const bool keepRipe = planRipe, keepAll = planAll;
+  planRipe = ripe;
+  planAll = all;
+  SorterCore3 s = make(strict);
+  planRipe = keepRipe;
+  planAll = keepAll;
+  return s;
+}
+SorterCore3 makeAll(bool strict = false) { return makePlan(strict, false, true); }
+int noteSum(int kind) {
+  int n = 0;
+  for (const Nt& note : notes) if (note.kind == kind) n += note.count;
+  return n;
+}
+
+void t_core_default_is_plan_t() {
+  // Mac dinh cua core (sketch khong gan gi): block2HitsAll = true VA block2HitsRipe = true. block2HitsAll thang:
+  // do la ke hoach 'T', khoi 2 danh ca hat kho lan vat khong co lenh.
+  assert(SorterCore3().block2HitsAll && SorterCore3().block2HitsRipe);
+  auto s = makePlan(false, true, true);
+  assert(s.accept(1, 1, 'D', 0));
+  go(s, 10); s.sensor(0, 10);
+  go(s, 500); s.sensor(3, 500);              // hat kho o khoi 2: bi danh du block2HitsRipe = true
+  go(s, 600); assert(levels[3]);
+  go(s, 1000); s.sensor(4, 1000);            // vat khong co lenh o khoi 2 lan 2: bi danh
+  go(s, 1100); assert(levels[4]);
+  go(s, 1600);
+  assert(pulsesAre({0, 0, 0, 1, 1, 0}) && s.armed && faults.empty());
+  assert(eventsAre({{1, 1, "PASS"}, {1, 2, "WAIT"}, {1, 2, "ACT"}}) && notesAre({{NOTE_NOITEM, 2, 2, 1}}));
+}
+
+void t_all_routes_all_lanes() {
+  auto s = makeAll();
+  uint32_t seq = 1, tm = 0;
+  for (uint8_t lane = 1; lane <= LANES; ++lane) {
+    for (char r : {'U', 'D', 'R', 'X'}) {
+      assert(s.accept(seq, lane, r, tm));
+      assert(s.accept(seq, lane, r, tm));            // ACK lap lai
+      assert(s.first[lane - 1].count == 1);
+      s.sensor(lane - 1, tm + 10);
+      if (r != 'U') s.sensor(LANES + lane - 1, tm + 20);
+      // Ngay sau cam bien khoi 2: moi hat khong xanh deu co mot phat dang cho, mang dung seq cua no.
+      Ring<Shot, 8>& shots = s.channels[LANES + lane - 1].shots;
+      assert(shots.count == (r == 'U' ? 0U : 1U));
+      if (r != 'U') assert(shots.front().seq == seq);
+      s.tick(tm + 120);
+      s.tick(tm + 200);
+      s.tick(tm + 501);
+      assert(s.armed);
+      ++seq;
+      tm += 600;
+    }
+    assert(pulses[lane - 1] == 1);                   // khoi 1: chi U
+    assert(pulses[LANES + lane - 1] == 3);           // khoi 2: D, R va X
+    assert(s.first[lane - 1].count == 0 && s.second[lane - 1].count == 0);
+  }
+  assert(allOff() && faults.empty() && notes.empty());
+  const Evs head = {{1, 1, "WAIT"}, {1, 1, "ACT"},
+                    {2, 1, "PASS"}, {2, 2, "WAIT"}, {2, 2, "ACT"},
+                    {3, 1, "PASS"}, {3, 2, "WAIT"}, {3, 2, "ACT"},
+                    {4, 1, "PASS"}, {4, 2, "WAIT"}, {4, 2, "ACT"}};
+  assert(events.size() >= head.size() && std::equal(head.begin(), head.end(), events.begin()));
+  // Hat bi khoi 2 danh: moi seq khong phai U; hat bi khoi 1 danh: dung cac seq U. Khoi 2 khong co dong PASS nao.
+  assert(seqsWith(2, "ACT") == Seqs({2, 3, 4, 6, 7, 8, 10, 11, 12}));
+  assert(seqsWith(1, "ACT") == Seqs({1, 5, 9}));
+  assert(seqsWith(2, "PASS").empty());
+}
+
+void t_unknown_fruit_is_hit() {
+  { // (a) Hat khong co ITEM o khoi 1: khoi 1 KHONG danh (nhu cu), giu cho trong hang doi khoi 2; khoi 2 DANH.
+    auto s = makeAll();
+    go(s, 100); s.sensor(0, 100);
+    assert(s.armed && faults.empty() && allOff());
+    assert(s.second[0].count == 1 && s.second[0].front().seq == 0 && s.second[0].front().route == 'X');
+    go(s, 400);
+    assert(notesAre({{NOTE_NOITEM, 1, 1, 1}}) && pulsesAre({0, 0, 0, 0, 0, 0}));   // khoi 1 khong danh
+    go(s, 600); s.sensor(3, 600);            // toi khoi 2: lay dung muc cua no va bi danh
+    assert(s.second[0].count == 0 && s.channels[3].shots.count == 1 && s.channels[3].shots.front().seq == 0);
+    go(s, 699); assert(!levels[3]);
+    go(s, 700); assert(levels[3]);
+    go(s, 1100);
+    assert(pulsesAre({0, 0, 0, 1, 0, 0}) && allOff());
+    assert(events.empty() && notesAre({{NOTE_NOITEM, 1, 1, 1}}) && s.armed);
+  }
+  { // (b) Khong co gi dang cho o khoi 2 (ban tay, vat la, hat khoi 1 danh hut): ghi chu NOITEM va VAN danh.
+    auto s = makeAll();
+    go(s, 50); s.sensor(4, 50);
+    assert(s.channels[4].shots.count == 1 && s.channels[4].shots.front().seq == 0);
+    go(s, 149); assert(!levels[4]);
+    go(s, 150); assert(levels[4]);
+    go(s, 600);
+    assert(pulsesAre({0, 0, 0, 0, 1, 0}) && allOff() && s.armed && faults.empty());
+    assert(notesAre({{NOTE_NOITEM, 2, 2, 1}}) && events.empty());
+  }
+  { // (c) Cam bien khoi 2 lan 3 nhay 40 lan cach nhau 5 ms: phat dau duoc hen, 39 lan sau solenoid con ban -> bo
+    //     (ghi chu BUSY), khong loi, dung MOT xung.
+    auto s = makeAll();
+    for (int i = 0; i < 40; ++i) {
+      go(s, i * 5); s.sensor(5, uint32_t(i * 5));
+      assert(s.channels[5].shots.count + (s.channels[5].phase ? 1U : 0U) == 1U);
+    }
+    go(s, 1500);
+    assert(s.armed && faults.empty() && pulsesAre({0, 0, 0, 0, 0, 1}) && events.empty());
+    assert(noteSum(NOTE_NOITEM) == 1 && noteSum(NOTE_BUSY) == 39);
+  }
+  { // (d) Chi co muc con qua moi (da dat MIN): ghi chu EARLY, VAN danh, muc do nam lai cho hat cua no.
+    auto s = makeAll(); s.secondMinAge = 400;
+    assert(s.accept(1, 1, 'R', 0));
+    go(s, 100); s.sensor(0, 100);            // hat chin qua khoi 1
+    go(s, 300); s.sensor(3, 300);            // vat la o khoi 2: muc cua hat chin moi 200 ms
+    assert(s.second[0].count == 1 && s.channels[3].shots.count == 1 && s.channels[3].shots.front().seq == 0);
+    go(s, 400); assert(levels[3]);
+    go(s, 800); s.sensor(3, 800);            // hat chin o khoi 2: khop muc cua no
+    assert(s.second[0].count == 0 && s.channels[3].shots.count == 1 && s.channels[3].shots.front().seq == 1);
+    go(s, 900); assert(levels[3]);
+    go(s, 1400);
+    assert(pulsesAre({0, 0, 0, 2, 0, 0}) && s.armed && faults.empty());
+    assert(eventsAre({{1, 1, "PASS"}, {1, 2, "WAIT"}, {1, 2, "ACT"}}) && notesAre({{NOTE_EARLY, 2, 1, 1}}));
+  }
+}
+
+void t_green_past_block1_is_hit_at_block2() {
+  { // (a) Hat xanh ma khoi 1 BO PHAT vi solenoid con ban: di tiep voi nhom 'U', khoi 2 danh.
+    auto s = makeAll();
+    assert(s.accept(1, 1, 'U', 0) && s.accept(2, 1, 'U', 0));
+    go(s, 10); s.sensor(0, 10);
+    go(s, 110); s.sensor(0, 110);            // hat xanh thu hai, 100 ms sau: solenoid khoi 1 con ban
+    assert(s.second[0].count == 1 && s.second[0].front().seq == 2 && s.second[0].front().route == 'U');
+    go(s, 600); s.sensor(3, 600);
+    assert(s.channels[3].shots.count == 1 && s.channels[3].shots.front().seq == 2);
+    go(s, 700); assert(levels[3]);
+    go(s, 1100);
+    assert(pulsesAre({1, 0, 0, 1, 0, 0}) && s.armed && faults.empty() && notes.empty());
+    assert(eventsAre({{1, 1, "WAIT"}, {1, 1, "ACT"}, {2, 1, "SKIP"}, {2, 2, "WAIT"}, {2, 2, "ACT"}}));
+  }
+  { // (b) Hat xanh ma khoi 1 da danh nhung HUT: toi khoi 2 khong con muc nao -> ghi chu NOITEM, khoi 2 danh.
+    auto s = makeAll();
+    assert(s.accept(1, 1, 'U', 0));
+    go(s, 10); s.sensor(0, 10);
+    go(s, 500); assert(pulses[0] == 1 && s.second[0].count == 0);
+    go(s, 900); s.sensor(3, 900);
+    go(s, 999); assert(!levels[3]);
+    go(s, 1000); assert(levels[3]);
+    go(s, 1500);
+    assert(pulsesAre({1, 0, 0, 1, 0, 0}) && s.armed && faults.empty());
+    assert(eventsAre({{1, 1, "WAIT"}, {1, 1, "ACT"}}) && notesAre({{NOTE_NOITEM, 2, 1, 1}}));
+  }
+  { // (c) Hat xanh danh hut, hat chin di sau gan (truong hop "gioi han" cua ke hoach 'R'): o ke hoach 'T' CA HAI
+    //     deu bi khoi 2 danh; chi co dong EVENT cua seq 2 den som hon mot hat.
+    auto s = makeAll();
+    assert(s.accept(1, 1, 'U', 0) && s.accept(2, 1, 'R', 0));
+    go(s, 10); s.sensor(0, 10);
+    go(s, 400); s.sensor(0, 400);            // hat chin qua khoi 1
+    go(s, 600); s.sensor(3, 600);            // hat xanh (danh hut) o khoi 2: lay muc cua hat chin, bi danh
+    go(s, 700); assert(levels[3]);
+    go(s, 1000); s.sensor(3, 1000);          // hat chin o khoi 2: khong con muc nao, VAN bi danh
+    go(s, 1100); assert(levels[3]);
+    go(s, 1600);
+    assert(pulsesAre({1, 0, 0, 2, 0, 0}) && s.armed && faults.empty());
+    assert(eventsAre({{1, 1, "WAIT"}, {1, 1, "ACT"}, {2, 1, "PASS"}, {2, 2, "WAIT"}, {2, 2, "ACT"}}));
+    assert(notesAre({{NOTE_NOITEM, 2, 1, 1}}));
+  }
+}
+
+void t_busy_block2_skips_the_shot() {
+  // Hai hat cach nhau 100 ms o khoi 2: phat thu hai bi bo (EVENT SKIP), khong loi; hat do chay toi cuoi bang.
+  auto s = makeAll();
+  assert(s.accept(1, 2, 'R', 0) && s.accept(2, 2, 'D', 0));
+  go(s, 10); s.sensor(1, 10);
+  go(s, 110); s.sensor(1, 110);
+  go(s, 500); s.sensor(4, 500);
+  go(s, 600); s.sensor(4, 600);              // solenoid khoi 2 lan 2 vua bat dau danh hat truoc
+  assert(s.second[1].count == 0 && s.channels[4].shots.count == 0);
+  go(s, 1200);
+  assert(pulsesAre({0, 0, 0, 0, 1, 0}) && s.armed && faults.empty() && notes.empty());
+  assert(eventsAre({{1, 1, "PASS"}, {2, 1, "PASS"}, {1, 2, "WAIT"}, {1, 2, "ACT"}, {2, 2, "SKIP"}}));
+  // Vat khong co lenh toi luc solenoid con ban: ghi chu BUSY, khong danh; lan sau solenoid ranh thi danh lai.
+  go(s, 1300); s.sensor(4, 1300);            // khong co muc: NOITEM + danh
+  go(s, 1350); s.sensor(4, 1350);            // 50 ms sau: con ban -> BUSY
+  go(s, 2000); s.sensor(4, 2000);            // da ranh: danh
+  go(s, 2600);
+  assert(pulsesAre({0, 0, 0, 0, 3, 0}) && s.armed && faults.empty() && allOff());
+  assert(notesAre({{NOTE_NOITEM, 2, 2, 1}, {NOTE_BUSY, 2, 2, 1}, {NOTE_NOITEM, 2, 2, 1}}));
+  assert(events.size() == 5);
+}
+
+void t_expiry() {
+  { // (a) Muc trong hang doi khoi 2 het han ma cam bien khoi 2 khong thay gi: bo, KHONG danh gi.
+    auto s = makeAll(); s.secondMaxAge = 2000;
+    assert(s.accept(1, 1, 'R', 0));
+    go(s, 10); s.sensor(0, 10);
+    go(s, 2009); assert(s.second[0].count == 1);
+    go(s, 2010); assert(s.second[0].count == 0 && eventsAre({{1, 1, "PASS"}, {1, 2, "EXPIRED"}}));
+    go(s, 2400); assert(pulsesAre({0, 0, 0, 0, 0, 0}) && s.armed);
+    // Sau khi muc da het han, vat di qua cam bien khoi 2 van bi danh (khong co muc: NOITEM).
+    go(s, 2500); s.sensor(3, 2500);
+    go(s, 2600); assert(levels[3]);
+    go(s, 3000);
+    assert(pulsesAre({0, 0, 0, 1, 0, 0}) && faults.empty() && notesAre({{NOTE_NOITEM, 2, 1, 1}}));
+    assert(eventsAre({{1, 1, "PASS"}, {1, 2, "EXPIRED"}}));
+  }
+  { // (b) ITEM het han o khoi 1: nhu cu, khong danh gi.
+    auto s = makeAll(); s.firstMaxAge = 2000;
+    assert(s.accept(1, 1, 'U', 0) && s.accept(2, 2, 'D', 0));
+    go(s, 2100);
+    assert(eventsAre({{1, 1, "EXPIRED"}, {2, 1, "EXPIRED"}}) && pulsesAre({0, 0, 0, 0, 0, 0}) && s.armed);
+  }
+  { // (c) Cam bien khoi 2 lan 3 im lang: 5 muc lien tiep het han -> loi SENSOR_SILENT_K2L3 nhu cu, khong danh gi.
+    auto s = makeAll(); s.secondMaxAge = 2000;
+    const char routes[] = {'R', 'D', 'X', 'R', 'D'};
+    for (uint32_t i = 1; i <= 5; ++i) assert(s.accept(i, 3, routes[i - 1], 0));
+    for (int i = 1; i <= 5; ++i) { go(s, 10 * i); s.sensor(2, uint32_t(10 * i)); }
+    go(s, 2049); assert(s.armed && faults.empty());
+    go(s, 2050);
+    assert(!s.armed && faults == Strs({"SENSOR_SILENT_K2L3"}) && allOff() && pulsesAre({0, 0, 0, 0, 0, 0}));
+  }
+}
+
+void t_policy_b() {
+  // Chinh sach B + ke hoach 'T': cac loi giong ban 4 lan (khong doi); khi moi thu khop thi khoi 2 danh moi hat.
+  { auto s = makeAll(true); s.sensor(3, 0); assert(!s.armed && faults == Strs({"UNMATCHED_SENSOR2"}));
+    assert(pulsesAre({0, 0, 0, 0, 0, 0})); }
+  { auto s = makeAll(true); s.sensor(0, 0); assert(!s.armed && faults == Strs({"UNMATCHED_SENSOR1"})); }
+  { auto s = makeAll(true);
+    assert(s.accept(1, 1, 'R', 0) && s.accept(2, 1, 'D', 0));
+    s.sensor(0, 0); s.sensor(0, 0); s.sensor(3, 0); s.sensor(3, 0);    // hai hat sat nhau o khoi 2
+    s.tick(100); s.tick(101);
+    assert(!s.armed && faults == Strs({"PULSE_OVERLAP"}) && allOff()); }
+  { auto s = makeAll(true); assert(s.accept(1, 1, 'R', 0)); s.tick(8000);
+    assert(!s.armed && faults == Strs({"STALE_QUEUE"})); }
+  { auto s = makeAll(true); assert(s.accept(1, 1, 'R', 0)); s.sensor(0, 8000);
+    assert(!s.armed && faults == Strs({"STALE_ITEM"})); }
+  { auto s = makeAll(true);
+    uint32_t seq = 1, tm = 0;
+    for (char r : {'U', 'D', 'R', 'X'}) {
+      assert(s.accept(seq, 2, r, tm));
+      s.sensor(1, tm + 10);
+      if (r != 'U') s.sensor(4, tm + 20);
+      s.tick(tm + 120); s.tick(tm + 200); s.tick(tm + 501);
+      ++seq;
+      tm += 600;
+    }
+    assert(s.armed && pulsesAre({0, 1, 0, 0, 3, 0}) && notes.empty() && faults.empty());
+    assert(seqsWith(1, "ACT") == Seqs({1}) && seqsWith(2, "ACT") == Seqs({2, 3, 4})); }
+}
+
+// Mot chuoi su kien CHI o khoi 1, o ke hoach cho truoc; tra ve moi thu nhin thay duoc duoi dang mot chuoi.
+std::string block1Run(bool strict, bool ripe, bool all) {
+  auto s = makePlan(strict, ripe, all);
+  uint32_t seq = 0;
+  long tm = 0;
+  for (uint8_t lane = 1; lane <= LANES; ++lane) {
+    for (char r : {'U', 'D', 'R', 'X', 'U', 'U'}) { ++seq; assert(s.accept(seq, lane, r, uint32_t(tm))); }
+    for (int i = 0; i < 6; ++i) { go(s, tm + 500 + i * (strict ? 500 : 150)); s.sensor(lane - 1, uint32_t(clockMs)); }
+    if (!strict) { go(s, tm + 2000); s.sensor(lane - 1, uint32_t(clockMs)); }   // hat khong co ITEM
+    tm += 4000;
+    go(s, tm);
+  }
+  std::string out;
+  for (const Ev& e : events) out += std::to_string(e.seq) + ":" + std::to_string(e.stage) + ":" + e.action + " ";
+  out += "| ";
+  for (const Nt& n : notes) {
+    out += std::to_string(n.kind) + ":" + std::to_string(n.stage) + ":" + std::to_string(n.lane) + ":" +
+           std::to_string(n.count) + " ";
+  }
+  out += "| ";
+  for (int ch = 0; ch < LANES; ++ch) out += std::to_string(pulses[ch]) + " ";
+  out += "| ";
+  for (int lane = 0; lane < LANES; ++lane) {
+    const Ring<Fruit, 32>& q = s.second[lane];
+    for (size_t i = 0; i < q.count; ++i) {
+      const Fruit& f = q.data[(q.head + i) % 32];
+      out += std::to_string(f.seq) + f.route + " ";
+    }
+    out += "/ ";
+  }
+  for (const std::string& f : faults) out += f + " ";
+  out += s.armed ? "| armed" : "| stopped";
+  return out;
+}
+
+void t_block1_is_the_same_in_every_plan() {
+  // Khoi 1 khong phu thuoc ke hoach: cung mot chuoi su kien CHI o khoi 1 cho ra cung EVENT, cung so xung khoi 1,
+  // cung ghi chu, cung hang doi khoi 2 o ca ba ke hoach (chinh sach A va B).
+  for (bool strict : {false, true}) {
+    const std::string t = block1Run(strict, false, true);
+    assert(t == block1Run(strict, true, false));
+    assert(t == block1Run(strict, false, false));
+    const int want = strict ? 3 : 2;
+    assert(pulses[0] == want && pulses[1] == want && pulses[2] == want && faults.empty());
+    assert(t.find("| armed") != std::string::npos);
+  }
+}
+
+void t_block2_fires_for_every_detection() {
+  // 20000 su kien ngau nhien o ke hoach 'T' (chinh sach A va B). BAT BIEN CHINH:
+  //   - MOI lan cam bien khoi 2 thay vat khi dang ARM hen dung MOT phat cho solenoid cua lan do; ngoai le duy
+  //     nhat (chinh sach A) la solenoid do con ban: khi do khong hen phat nao;
+  //   - khoi 2 khong bao gio co dong EVENT ...:2:PASS;
+  //   - ngo ra khoi 2 chi bat len tu mot phat da hen khi dang ARM.
+  // (Chuoi ngau nhien khac ban Python; bat bien thi giong.)
+  std::mt19937 rng(20261011);
+  auto pick = [&](int lo, int hi) { return int(rng() % uint32_t(hi - lo + 1)) + lo; };
+  const int steps[] = {1, 1, 1, 2, 5, 17};
+  const char routes[] = {'U', 'D', 'R', 'X'};
+  for (bool strict : {false, true}) {
+    auto s = makeAll(strict);
+    if (!strict) { s.firstMinAge = pick(0, 1) ? 150 : 0; s.secondMinAge = pick(0, 1) ? 150 : 0; }
+    uint32_t seq = 0;
+    long t = 0;
+    int hits2 = 0, seen2 = 0, skipped2 = 0;
+    for (int step = 0; step < 20000; ++step) {
+      t += steps[pick(0, 5)];
+      bool before[CHANNELS];
+      size_t waiting[CHANNELS];
+      std::copy(levels, levels + CHANNELS, before);
+      for (int ch = 0; ch < CHANNELS; ++ch) waiting[ch] = s.channels[ch].shots.count;
+      const bool wasArmed = s.armed;
+      s.tick(uint32_t(t));
+      for (int ch = LANES; ch < CHANNELS; ++ch) {
+        if (levels[ch] && !before[ch]) { assert(wasArmed && waiting[ch] > 0); ++hits2; }
+      }
+      const int what = pick(0, 99);
+      if (what < 30 && s.armed) {
+        ++seq;
+        s.accept(seq, uint8_t(pick(1, 3)), routes[pick(0, 3)], uint32_t(t));
+      } else if (what < 80) {
+        const uint8_t ch = uint8_t(pick(0, 5));
+        const bool armedBefore = s.armed;
+        const size_t queued = s.channels[ch].shots.count;
+        const bool wasBusy = !strict && s.busy(ch, uint32_t(t));
+        s.sensor(ch, uint32_t(t));
+        if (ch >= LANES && armedBefore && s.armed) {
+          ++seen2;
+          if (wasBusy) ++skipped2;
+          assert(s.channels[ch].shots.count == queued + (wasBusy ? 0U : 1U));
+        }
+      } else if (what < 82) {
+        s.stop();
+      } else if (what < 87) {
+        if (!s.armed) s.arm();
+      }
+    }
+    assert(seqsWith(2, "PASS").empty());
+    // (ban Python: seen2 = vai nghin, skipped2 = hon mot nghin, hits2 = vai tram)
+    if (!strict) assert(seen2 > 300 && skipped2 > 100 && hits2 > 50);
+    s.stop();
+    assert(allOff());
+  }
+}
+
+void t_chattering_block2_sensor_and_the_shot_queue() {
+  // Ke hoach 'T': MOI canh cua cam bien khoi 2 hen mot phat, ke ca khi khong co hat nao (cam bien tu nhay).
+  // Moi solenoid giu toi da 8 phat dang doi het "Cho"; hai phat duoc nhan cach nhau it nhat Danh + Nghi. Vay:
+  //   Cho <= 8 x (Danh + Nghi): cam bien nhay the nao cung KHONG tran hang doi phat (chi bo phat, ghi chu BUSY);
+  //   Cho >  8 x (Danh + Nghi): cam bien nhay du nhanh -> <FAULT:SHOT_QUEUE_FULL>, tat het, dung phien.
+  {  // (a) Cho / Danh / Nghi = 300 / 20 / 0 (300 > 8 x 20), canh moi 33 ms: canh thu 9 (t = 264) lam tran.
+    auto s = makeAll();
+    s.timing[3].wait = 300; s.timing[3].pulse = 20; s.timing[3].rest = 0;
+    for (int n = 0; n < 8; ++n) { go(s, 33 * n); s.sensor(3, uint32_t(33 * n)); }
+    assert(s.armed && faults.empty() && s.channels[3].shots.count == 8 && pulses[3] == 0);
+    go(s, 264); s.sensor(3, 264);
+    assert(faults == Strs{"SHOT_QUEUE_FULL"} && !s.armed && allOff() && s.channels[3].shots.count == 0);
+    go(s, 1000);
+    assert(pulsesAre({0, 0, 0, 0, 0, 0}) && allOff());   // loi truoc khi phat dau tien den han: khong phat nao danh
+  }
+  {  // (b) Mac dinh 100 / 80 / 300, cung chuoi canh 33 ms trong 6 giay: khong loi. Solenoid nhan mot phat moi
+     //     396 ms (canh dau tien sau Danh + Nghi = 380 ms); 11 canh o giua bi bo (ghi chu BUSY).
+    auto s = makeAll();
+    int edges = 0;
+    for (long t = 0; t < 6000; t += 33) {
+      go(s, t); s.sensor(3, uint32_t(t));
+      ++edges;
+      assert(s.channels[3].shots.count <= 1);
+    }
+    go(s, 6600);
+    assert(edges == 182 && pulsesAre({0, 0, 0, 16, 0, 0}) && s.armed && faults.empty() && allOff());
+  }
+  // (c) Ngay tai nguong, canh cach nhau dung Danh + Nghi = 20 ms (day nhat ma khong canh nao bi bo):
+  //     Cho = 160 = 8 x 20 -> khong bao gio tran (toi da 8 phat dang cho); Cho = 161 -> tran o canh thu 9.
+  for (int wait = 160; wait <= 161; ++wait) {
+    const bool overflow = wait == 161;
+    auto s = makeAll();
+    s.timing[3].wait = uint32_t(wait); s.timing[3].pulse = 15; s.timing[3].rest = 5;
+    size_t most = 0;
+    for (long t = 0; t < 3000 && s.armed; t += 20) {
+      go(s, t); s.sensor(3, uint32_t(t));
+      most = std::max(most, s.channels[3].shots.count);
+    }
+    if (overflow) {
+      assert(faults == Strs{"SHOT_QUEUE_FULL"} && !s.armed && allOff() && clockMs == 160);
+    } else {
+      go(s, 3400);
+      assert(s.armed && faults.empty() && most == 8 && pulsesAre({0, 0, 0, 150, 0, 0}) && allOff());
+    }
+  }
+}
+
 int main() {
   typedef void (*Scenario)();
-  assert(SorterCore3().block2HitsRipe && !SorterCore3().strict);   // mac dinh cua core: ke hoach MOI, chinh sach A
-  // 1) 24 tinh huong cu, o KE HOACH CU: khong duoc doi gi.
+  assert(SorterCore3().block2HitsAll && !SorterCore3().strict);    // mac dinh cua core: ke hoach 'T', chinh sach A
+  // 1) 24 tinh huong cu, o KE HOACH 'D': khong duoc doi gi.
   const Scenario oldPlan[] = {
     all_routes_all_lanes, timing_exact, stop_turns_everything_off, policy_b_like_4_lanes, rollover, queue1_overflow,
     lane4_and_bad_input_refused, unknown_at_block1, unknown_at_block2, early_item_at_block1, early_entry_at_block2,
@@ -1076,8 +1483,9 @@ int main() {
     lanes_are_independent, missed_by_block1_reaches_block2, silent_sensor_is_a_fault, matched_ages_are_recorded,
     random_stream_never_holds_a_coil};
   planRipe = false;
+  planAll = false;
   for (Scenario scenario : oldPlan) scenario();
-  // 2) 14 tinh huong khong phu thuoc ke hoach, chay lai nguyen van o KE HOACH MOI.
+  // 2) 14 tinh huong khong phu thuoc ke hoach, chay lai nguyen van o KE HOACH 'R' roi o KE HOACH 'T'.
   const Scenario eitherPlan[] = {
     timing_exact, stop_turns_everything_off, rollover, queue1_overflow, lane4_and_bad_input_refused,
     expiry_first_queue, expiry_second_queue, late_tick_fires_when_idle, touching_fruit_one_detection,
@@ -1086,7 +1494,10 @@ int main() {
   planRipe = true;
   for (Scenario scenario : eitherPlan) scenario();
   planRipe = false;
-  // 3) 14 tinh huong rieng cua KE HOACH MOI (3 ham ripe_limit_* = cac gioi han da biet).
+  planAll = true;
+  for (Scenario scenario : eitherPlan) scenario();
+  planAll = false;
+  // 3) 14 tinh huong rieng cua KE HOACH 'R' (3 ham ripe_limit_* = cac gioi han da biet).
   ripe_all_routes_all_lanes();
   ripe_unknown_at_block1();
   ripe_unknown_at_block2();
@@ -1101,11 +1512,27 @@ int main() {
   ripe_limit_missed_green_with_close_ripe_follower();
   ripe_limit_extra_edge_at_block2();
   ripe_block2_fires_only_for_ripe_items();
-  std::cout << "PASS: OLD plan (block 2 hits D/X): 3 lanes U/D/R/X, timings, stop, policy B faults, rollover, overflow, "
+  // 4) 10 tinh huong rieng cua KE HOACH 'T' (khoi 2 danh tat ca).
+  t_core_default_is_plan_t();
+  t_all_routes_all_lanes();
+  t_unknown_fruit_is_hit();
+  t_green_past_block1_is_hit_at_block2();
+  t_busy_block2_skips_the_shot();
+  t_expiry();
+  t_policy_b();
+  t_block1_is_the_same_in_every_plan();
+  t_block2_fires_for_every_detection();
+  t_chattering_block2_sensor_and_the_shot_queue();
+  std::cout << "PASS: plan D (block 2 hits D/X): 3 lanes U/D/R/X, timings, stop, policy B faults, rollover, overflow, "
                "lane 4 refused, policy A (unknown fruit, early item, expiry, busy skip, late tick, touching fruit, note "
                "rate limit), manual test, independent lanes, silent sensor fault, matched ages, random stream; "
-               "NEW plan (block 2 hits R only): 14 shared scenarios again + every route in every lane, unknown fruit at "
+               "plan R (block 2 hits R only): 14 shared scenarios again + every route in every lane, unknown fruit at "
                "block 1 and block 2, early entry, expiry, busy solenoid at both blocks, green fruit reaching block 2, "
                "policy B, touching fruit, known limits (stranger ahead of a ripe fruit, missed green with a close "
-               "ripe follower, extra edge at block 2), random stream (block 2 fires only for ripe items)\n";
+               "ripe follower, extra edge at block 2), random stream (block 2 fires only for ripe items); "
+               "plan T (block 2 hits everything, the default): 14 shared scenarios again + core default, every route in every "
+               "lane, unknown fruit hit, green fruit past block 1 hit at block 2, busy solenoid skips the shot, "
+               "expiry, policy B, block 1 identical in the three plans, random stream (every block-2 detection "
+               "requests a shot), chattering block-2 sensor and the shot queue (SHOT_QUEUE_FULL only when "
+               "Cho > 8 x (Danh + Nghi))\n";
 }

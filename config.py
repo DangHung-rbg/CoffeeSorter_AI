@@ -1,4 +1,4 @@
-"""Bốn làn song song; khối 1 tách xanh/vàng, khối 2 tách hạt chín; hạt loại và hạt chưa chắc chạy tới cuối băng."""
+"""Bốn làn song song; khối 1 tách xanh/vàng, khối 2 tách mọi hạt còn lại ("hạt chín"); cuối băng không có thùng."""
 
 from pathlib import Path
 
@@ -9,9 +9,9 @@ DB_PATH = DATA_DIR / "coffee_sorter.sqlite3"
 NUM_LANES = 4
 COLORS = ("green", "yellow", "red", "brown", "black")
 COLOR_LABELS = dict(zip(COLORS, ("Xanh", "Vàng", "Đỏ", "Nâu", "Đen")))
-# Tên bốn nhóm (cột route) đã lưu, theo thứ tự hạt rời băng: U ở khối 1, R ở khối 2, D và X ở cuối băng.
-# Màn hình đếm X chung vào "Hạt loại" (gui.shown_counts); SQLite và CSV vẫn giữ riêng bốn nhóm.
-GROUP_LABELS = {"U": "Xanh/vàng", "R": "Chín", "D": "Hạt loại", "X": "Chưa chắc"}
+# Tên bốn nhóm (cột route) đã lưu: U rời băng ở khối 1; R, D và X rời băng ở khối 2 (khối 2 đánh hết).
+# Màn hình đếm R + D + X chung vào "Hạt chín" (gui.shown_counts); SQLite và CSV vẫn giữ riêng bốn nhóm.
+GROUP_LABELS = {"U": "Xanh/vàng", "R": "Đỏ", "D": "Nâu/đen", "X": "Chưa chắc"}
 COLOR_BGR = {
     "green": (0, 200, 0),
     "yellow": (0, 220, 220),

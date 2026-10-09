@@ -50,8 +50,13 @@ int main() {
   assert(pins[23] == HIGH && pins[17] == HIGH && pins[25] == HIGH && pins[39] == HIGH);
   advance(1001);
   assert(!sorter.armed && !sorter.strict && sorter.silentLimit == 5 && sent("<READY:COFFEE2>") && sent("<INFO:3LAN:A"));
-  //    Ke hoach mac dinh la ke hoach MOI (SORT_PLAN = 'R'): khoi 2 danh hat chin; dong khoi dong noi ro dieu do.
-  assert(SORT_PLAN == 'R' && sorter.block2HitsRipe && sent("<INFO:3LAN:A:KHOI2_DANH_CHIN:go H de xem lenh thu tay>"));
+  //    Ke hoach mac dinh la 'T' (SORT_PLAN = 'T'): khoi 2 danh TAT CA; dong khoi dong noi ro dieu do.
+  assert(SORT_PLAN == 'T' && sorter.block2HitsAll && sent("<INFO:3LAN:A:KHOI2_DANH_TAT_CA:go H de xem lenh thu tay>"));
+  //    Cac buoc 2-21 va 23 viet cho ke hoach 'R' (khoi 2 chi danh hat chin): chuyen core sang ke hoach do (tren may
+  //    that la hang so SORT_PLAN = 'R'). Cac dong INFO / S / H van in ten ke hoach cua BAN BUILD nay ('T').
+  //    Ke hoach mac dinh 'T' duoc chay qua ca sketch o buoc 24.
+  sorter.block2HitsAll = false;
+  sorter.block2HitsRipe = true;
 
   // 2. Bat tay va 8 hang thoi gian, dung nhu app gui. Ca 8 hang deu duoc ACK.
   Serial.tx.clear();
@@ -85,9 +90,9 @@ int main() {
   command("s"); advance(20);   // 8 dong: mock chi gui 64 byte moi vong loop
   assert(sent("1 K1L1: CB GPIO27 RAW=1 KHONG") && sent("6 K2L3: CB GPIO36") && sent("SOL GPIO16 IDLE x1"));
   assert(sent("3 LAN | che do A | chua ARM | moi dong: cam bien | solenoid | Cho/Danh/Nghi\n"
-              "KE HOACH R: khoi 1 danh hat XANH | khoi 2 danh hat CHIN | cuoi bang: hat LOAI\n"
+              "KE HOACH T: khoi 1 danh hat XANH | khoi 2 danh TAT CA (KHOI2_DANH_TAT_CA) | cuoi bang TRONG\n"
               "1 K1L1:"));
-  command("H"); advance(20); assert(sent("THU TAY") && sent("kenh 4,5,6 = khoi 2 lan 1,2,3 (danh hat CHIN)\n"));
+  command("H"); advance(20); assert(sent("THU TAY") && sent("kenh 4,5,6 = khoi 2 lan 1,2,3 (danh MOI THU)\n"));
   command("7"); assert(sent("Lenh sai"));
   command("x"); assert(sent("TAT:"));
   assert(!sorter.armed && !sent("<FAULT") && mosfetsOff());
@@ -99,14 +104,15 @@ int main() {
   command("<ARM:42>"); advance(5); assert(sorter.armed && sent("<ARMED:42>"));
   //    Ngay sau <ARMED> cua mot phien MOI firmware noi lai ke hoach dang chay (bo khong reset khi app mo cong thi
   //    dong luc khoi dong khong toi duoc app) va, khi chua dat MIN, mot dong canh bao. App doc dong ke hoach nay.
-  assert(std::string(MIN_AGE_WARNING) == "<INFO:CANH_BAO:CHUA_DAT_MIN_MAX:hat KHONG chin co the bi danh vao thung hat chin>");
-  assert(MIN_AGE_NOT_SET == (FIRST_MIN_AGE_MS == 0 || SECOND_MIN_AGE_MS == 0));
-  assert(sent(std::string("<ARMED:42>\n<INFO:3LAN:A:KHOI2_DANH_CHIN>\n") +
+  assert(std::string(MIN_AGE_WARNING) ==
+         "<INFO:CANH_BAO:CHUA_DAT_MIN_MAX:khoi 1 co the danh nham hat khong xanh hoac bo sot hat xanh>");
+  assert(MIN_AGE_NOT_SET == (FIRST_MIN_AGE_MS == 0));   // ke hoach 'T': chi gioi han cua khoi 1 quyet dinh thung
+  assert(sent(std::string("<ARMED:42>\n<INFO:3LAN:A:KHOI2_DANH_TAT_CA>\n") +
               (MIN_AGE_NOT_SET ? std::string(MIN_AGE_WARNING) + "\n" : std::string())));
   assert(sent("<INFO:CANH_BAO:CHUA_DAT_MIN_MAX:") == MIN_AGE_NOT_SET && !sent("<FAULT"));
   //    ARM lap lai cua CUNG phien (app gui lai khi chua thay ARMED): ARMED lan nua, khong in lai hai dong INFO.
   command("<ARM:42>"); advance(5);
-  assert(sorter.armed && countSent("<ARMED:42>") == 2 && countSent("<INFO:3LAN:A:KHOI2_DANH_CHIN>") == 1);
+  assert(sorter.armed && countSent("<ARMED:42>") == 2 && countSent("<INFO:3LAN:A:KHOI2_DANH_TAT_CA>") == 1);
   assert(countSent("<INFO:CANH_BAO:") == (MIN_AGE_NOT_SET ? 1 : 0));
 
   // 5. Dang ARM: lenh thu tay KHONG duoc nhan -> BAD_COMMAND, tat het, khong xung nao.
@@ -291,7 +297,7 @@ int main() {
   millisStep = 0;
   command("<ESTOP>"); assert(!sorter.armed && mosfetsOff());
 
-  // 22. KE HOACH CU (o day bat thang trong core; tren may that la hang so SORT_PLAN = 'D'):
+  // 22. KE HOACH 'D' (o day bat thang trong core; tren may that la hang so SORT_PLAN = 'D'):
   //     khoi 2 danh hat D, hat R di qua khong bi danh, hat khong co lenh o khoi 2 bi danh.
   sorter.block2HitsRipe = false;
   command("<ARM:56>"); assert(sorter.armed);
@@ -316,12 +322,12 @@ int main() {
   command("<ESTOP>"); assert(!sorter.armed && mosfetsOff());
   sorter.block2HitsRipe = true;
 
-  // 23. Ke hoach moi: hat xanh thu hai bi khoi 1 BO PHAT (solenoid con ban) di tiep toi khoi 2. Khoi 2 biet no la
+  // 23. Ke hoach 'R': hat xanh thu hai bi khoi 1 BO PHAT (solenoid con ban) di tiep toi khoi 2. Khoi 2 biet no la
   //     hat xanh: KHONG danh va KHONG bao dong EVENT nao (lenh do dung lai o SKIP; app ghi "unconfirmed").
   //     Moi phien moi lai co dong ke hoach sau ARMED.
   sorter.timing[0].rest = 300;             // Danh 10 + Nghi 300: hai hat cach nhau 35 ms thi phat thu hai bi bo
   Serial.tx.clear();
-  command("<ARM:57>"); advance(5); assert(sorter.armed && sent("<ARMED:57>\n<INFO:3LAN:A:KHOI2_DANH_CHIN>\n"));
+  command("<ARM:57>"); advance(5); assert(sorter.armed && sent("<ARMED:57>\n<INFO:3LAN:A:KHOI2_DANH_TAT_CA>\n"));
   block2Shots = outputPulses[3] + outputPulses[4] + outputPulses[5];
   command("<ITEM:57:1:1:U>"); command("<ITEM:57:2:1:U>");
   fruit(0); fruit(0);
@@ -333,10 +339,56 @@ int main() {
   command("<ESTOP>"); assert(!sorter.armed && mosfetsOff());
   sorter.timing[0].rest = 5;
 
+  // 24. KE HOACH 'T' (mac dinh cua ban build nay: khoi 2 danh TAT CA). Hat xanh: khoi 1 danh. Hat D, R, X: khoi 2
+  //     danh, co du dong EVENT PASS / WAIT / ACT. Vat khong co lenh (ban tay, hat la) o khoi 2: VAN danh, mot dong
+  //     NOTE. Hat xanh bi khoi 1 bo phat: khoi 2 danh, dong EVENT mang dung seq cua no. Khong co dong ...:2:PASS nao.
+  sorter.block2HitsAll = true;
+  Serial.tx.clear();
+  command("<ARM:58>"); advance(5); assert(sorter.armed && sent("<ARMED:58>\n<INFO:3LAN:A:KHOI2_DANH_TAT_CA>\n"));
+  uint32_t before[CHANNELS];
+  std::copy(outputPulses, outputPulses + CHANNELS, before);
+  command("<ITEM:58:1:1:U>");
+  pins[SENSOR_PIN[0]] = LOW; advance(24); assert(pins[MOSFET_PIN[0]]);
+  advance(10); assert(!pins[MOSFET_PIN[0]]);
+  pins[SENSOR_PIN[0]] = HIGH; advance(31);
+  assert(sent("<EVENT:58:1:1:ACT>") && sorter.second[0].count == 0);
+  const struct { int seq, lane; char route; } others[] = {{2, 3, 'D'}, {3, 2, 'R'}, {4, 1, 'X'}};
+  for (const auto& o : others) {
+    const uint8_t ch = uint8_t(3 + o.lane - 1);
+    const std::string id = "<EVENT:58:" + std::to_string(o.seq);
+    command("<ITEM:58:" + std::to_string(o.seq) + ":" + std::to_string(o.lane) + ":" + o.route + ">");
+    fruit(uint8_t(o.lane - 1));
+    assert(sorter.second[o.lane - 1].count == 1 && mosfetsOff());
+    pins[SENSOR_PIN[ch]] = LOW; advance(24); assert(pins[MOSFET_PIN[ch]]);
+    advance(10); assert(!pins[MOSFET_PIN[ch]]);
+    pins[SENSOR_PIN[ch]] = HIGH; advance(31);
+    assert(sent(id + ":1:PASS>") && sent(id + ":2:WAIT>") && sent(id + ":2:ACT>") && sorter.second[o.lane - 1].count == 0);
+  }
+  command("<PING>");
+  pins[SENSOR_PIN[4]] = LOW; advance(24); assert(pins[MOSFET_PIN[4]]);
+  advance(10); assert(!pins[MOSFET_PIN[4]]);
+  pins[SENSOR_PIN[4]] = HIGH; advance(31);
+  advanceAlive(300);
+  assert(sorter.armed && sent("<NOTE:NOITEM:2:2:1>") && !sent("<FAULT"));
+  sorter.timing[0].rest = 300;
+  command("<ITEM:58:5:1:U>"); command("<ITEM:58:6:1:U>");
+  fruit(0); fruit(0);
+  assert(sent("<EVENT:58:5:1:ACT>") && sent("<EVENT:58:6:1:SKIP>") && sorter.second[0].count == 1);
+  pins[SENSOR_PIN[3]] = LOW; advance(24); assert(pins[MOSFET_PIN[3]]);
+  advance(10); assert(!pins[MOSFET_PIN[3]]);
+  pins[SENSOR_PIN[3]] = HIGH; advance(31);
+  assert(sent("<EVENT:58:6:2:WAIT>") && sent("<EVENT:58:6:2:ACT>") && sorter.second[0].count == 0);
+  const uint32_t wantMore[CHANNELS] = {2, 0, 0, 2, 2, 1};
+  for (int ch = 0; ch < CHANNELS; ++ch) assert(outputPulses[ch] - before[ch] == wantMore[ch]);
+  assert(sorter.armed && !sent("<FAULT") && !sent(":2:PASS>"));
+  command("<ESTOP>"); assert(!sorter.armed && mosfetsOff());
+  sorter.timing[0].rest = 5;
+
   std::cout << "PASS: 3-lane sketch GPIO init, lane-4 pins untouched, plan named at boot / S / H / after every ARM, "
                "warning line while MIN ages are 0, 8 CFG rows acked, "
-               "manual test only when disarmed and no app talking, ARM refusal with its reason, NEW plan: U hit at block 1, "
+               "manual test only when disarmed and no app talking, ARM refusal with its reason, plan R (core switch): U hit at block 1, "
                "D not hit, R hit at block 2, unknown fruit not hit; lane 4 named fault, travel-time INFO lines, ESTOP, "
                "watchdog, bad commands, policy B, pulse limit, RX overflow discard, stuck sensor, silent sensor, "
-               "moving clock, OLD plan through the core switch, skipped green fruit silent at block 2\n";
+               "moving clock, plan D through the core switch, skipped green fruit silent at block 2 (plan R), "
+               "plan T (the default): U at block 1, D / R / X / unknown / skipped green all hit at block 2\n";
 }

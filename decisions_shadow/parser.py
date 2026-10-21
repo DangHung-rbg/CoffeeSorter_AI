@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 
 QUOTA_CODES = frozenset({"credit_balance_exhausted", "organization_spend_limit_exceeded",
                          "project_spend_limit_exceeded", "organization_usage_limit_exceeded"})
+# Trang error-codes (đọc lại 2026-10-21): lỗi về tiền và hạn mức có thể chỉ báo bằng error.type, và thử lại không giúp gì.
+QUOTA_TYPES = frozenset({"insufficient_quota"})
 
 
 class MalformedResponse(ValueError):
@@ -118,7 +120,7 @@ class HttpErrorClass:
 
 def classify_http_error(status, body=None):
     error = body.get("error") if isinstance(body, dict) and isinstance(body.get("error"), dict) else {}
-    code = error.get("code")
+    code, kind = error.get("code"), error.get("type")
     if 300 <= status < 400:
         return HttpErrorClass("permanent", "redirect_refused", True)
     if status == 400:
@@ -126,7 +128,7 @@ def classify_http_error(status, body=None):
     if status in (401, 403):
         return HttpErrorClass("permanent", "auth", True)
     if status == 429:
-        if code in QUOTA_CODES:
+        if code in QUOTA_CODES or kind in QUOTA_TYPES:
             return HttpErrorClass("permanent", "quota", True)
         return HttpErrorClass("transient", "rate_limited", False)
     if status >= 500:

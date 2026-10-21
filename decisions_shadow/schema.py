@@ -57,8 +57,8 @@ def schema_from_dict(raw):
     if extra:
         raise SchemaError(f"Lược đồ có khóa lạ: {extra}")
     questions = raw["questions"]
-    if not isinstance(questions, list) or not 1 <= len(questions) <= 200:
-        raise SchemaError("Lược đồ phải có từ 1 tới 200 câu hỏi (giới hạn của API).")
+    if not isinstance(questions, list) or not 1 <= len(questions) <= 400:
+        raise SchemaError("Lược đồ phải có từ 1 tới 400 câu hỏi (giới hạn của API, tài liệu đọc 2026-10-21).")
     seen = set()
     for q in questions:
         if not isinstance(q, dict) or q.get("type") not in ("predicate", "choice"):

@@ -189,6 +189,9 @@ class ParserTests(ShadowTestCase):
         quota = {"error": {"code": "project_spend_limit_exceeded"}}
         row = lambda status, payload=None: (lambda c: (c.kind, c.reason, c.stop_run))(classify_http_error(status, payload))
         self.assertEqual(row(429, quota), ("permanent", "quota", True))
+        # Hết hạn mức chỉ báo bằng error.type (trang error-codes, đọc 2026-10-21): dừng, không thử lại.
+        self.assertEqual(row(429, {"error": {"type": "insufficient_quota", "code": "billing_x"}}),
+                         ("permanent", "quota", True))
         self.assertEqual(row(429, {"error": {"code": "slow_down"}}), ("transient", "rate_limited", False))
         self.assertEqual(row(429)[0], "transient")
         for status in (500, 502, 503, 504):

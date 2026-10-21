@@ -787,12 +787,18 @@ def timing_summary(durations, times):
     return summary
 
 
-def replay_clip(clip, settings, ai, mode, first=0, stop=None, image_dir=None):
-    """Đưa các khung được chọn qua FramePipeline như app; trả về lệnh đã phát, số khung và thời gian xử lý."""
-    pipeline = FramePipeline(settings, ai)
+def replay_clip(clip, settings, ai, mode, first=0, stop=None, image_dir=None, shadow=None):
+    """Đưa các khung được chọn qua FramePipeline như app; trả về lệnh đã phát, số khung và thời gian xử lý.
+
+    shadow: decisions_shadow.ShadowRuntime hoặc None. Nhánh shadow chỉ được chép crop và nhận bản sao của event;
+    danh sách lệnh, số khung và thời gian xử lý được tính y như khi không có nó (thời gian đo có cả phần của nó).
+    """
+    observer = shadow.observer if shadow is not None else None
+    pipeline = FramePipeline(settings, ai, observer=observer)
     stop = len(clip.times) if stop is None else stop
     items, durations, indices = [], [], []
     reader = FrameReader(clip)
+    decisions = None
     try:
         index = first + mode["phase"]
         clock = clip.times[index]
@@ -807,6 +813,11 @@ def replay_clip(clip, settings, ai, mode, first=0, stop=None, image_dir=None):
             # Giờ và số thứ tự của khung trong clip đi cùng khung hình, như app đưa giờ khung tới nơi và số thứ tự
             # khung của camera: tracker tính thời gian trôi qua từ hai số đó (domain.FrameClock).
             annotated, events = pipeline.process(frame, when=stamp, index=index)
+            if observer is not None:
+                # Mọi khung, kể cả khi không có lệnh: shadow dọn bộ đệm của vết hết hạn mà không có ITEM.
+                from decisions_shadow.observer import observe_events
+
+                observe_events(observer, events, pipeline.tracker, index, stamp)
             elapsed = time.perf_counter() - started
             durations.append(elapsed)
             indices.append(index)
@@ -825,6 +836,10 @@ def replay_clip(clip, settings, ai, mode, first=0, stop=None, image_dir=None):
                 index += mode["step"]
     finally:
         reader.close()
+        if shadow is not None:
+            # Chờ worker xử lý hết các ITEM cuối, rồi đóng file kết quả (kế hoạch mục 5.3: drain chỉ có ở replay).
+            decisions = shadow.drain()
+            decisions["pipeline_observer_errors"] = pipeline.observer_errors
     frames = {
         "clip": len(clip.times),
         "first": first,
@@ -836,7 +851,10 @@ def replay_clip(clip, settings, ai, mode, first=0, stop=None, image_dir=None):
     if mode["name"] == "realtime":
         # Ở hai chế độ kia các khung đã xử lý suy ra được từ first, step và phase; ở đây thì phải ghi lại.
         frames["processed_indices"] = indices
-    return {"items": items, "frames": frames, "timing": timing_summary(durations, [clip.times[i] for i in indices])}
+    result = {"items": items, "frames": frames, "timing": timing_summary(durations, [clip.times[i] for i in indices])}
+    if decisions is not None:
+        result["decisions"] = decisions
+    return result
 
 
 # ---------------------------------------------------------------- chấm điểm
@@ -1313,6 +1331,21 @@ def print_clip(report):
         for lane, row in alignment["lanes"].items():
             print(f"  Làn {lane}: {row['items']} lệnh, {row['passages']} lần hạt đi qua, khớp {row['matched']}, "
                   f"thừa {row['extra']}, thiếu {row['missing']}.")
+    decisions = report.get("decisions")
+    if decisions:
+        sink = decisions["sink"]
+        print(f"Shadow Decisions (client {decisions['client']}, KHÔNG điều khiển máy): {sink['written']} bản ghi, "
+              f"{decisions['requests_sent']} request, trạng thái {sink['states']}, mức {sink['quality_levels']}.")
+        if sink["review_reasons"]:
+            print(f"  Lý do review: {sink['review_reasons']}")
+        if decisions["gate"]["reasons"]:
+            print(f"  Không có mạng vì: {'; '.join(decisions['gate']['reasons'])}")
+        if decisions.get("dry_run_upload"):
+            print(f"  DRY-RUN, không gửi gì: {decisions.get('upload_manifest_crops', 0)} crop SẼ gửi được ghi vào "
+                  "upload manifest.")
+        if decisions.get("forced_config"):
+            print(f"  Cấu hình bị ép như lô gửi thật: {decisions['forced_config']}.")
+        print(f"  Kết quả: {decisions['results']}")
 
 
 def print_session(reports, skipped, refused, result, with_reference):
@@ -1408,7 +1441,34 @@ def parse_args(argv):
     parser.add_argument("--min-correct", type=float, default=0.90)
     parser.add_argument("--min-correct-group", type=float, default=0.85)
     parser.add_argument("--max-uncertain", type=float, default=0.15)
-    return parser.parse_args(argv)
+    # Nhánh shadow Decisions (kế hoạch pha 1): mặc định client giả, không mạng. Client http chỉ mở khi đủ 4 khóa:
+    # cấu hình, các cờ dưới đây đúng lúc chạy (kể cả --decisions-client http), file duyệt hợp lệ cùng upload manifest
+    # đã duyệt, và biến môi trường của key (decisions_shadow/gate.py).
+    parser.add_argument("--decisions-config", help="file JSON cấu hình nhánh shadow Decisions")
+    parser.add_argument("--decisions-client", choices=("fake", "mock", "http"),
+                        help="ghi đè client của cấu hình; gửi thật phải ghi rõ --decisions-client http")
+    parser.add_argument("--decisions-out", help="thư mục ghi kết quả shadow (mỗi clip một thư mục mới)")
+    parser.add_argument("--decisions-approval", help="file duyệt gửi crop (chỉ dùng với client http)")
+    parser.add_argument("--decisions-upload-manifest", metavar="PATH",
+                        help="upload manifest đã duyệt, từ lần dry-run của đúng lệnh này (bắt buộc với client http)")
+    parser.add_argument("--decisions-max-requests", type=int, help="hạ trần số request của cả lệnh")
+    parser.add_argument("--allow-network", action="store_true", help="khóa 2/4 của client http")
+    parser.add_argument("--allow-upload", action="store_true", help="khóa 2/4 của client http")
+    parser.add_argument("--confirmation", help="khóa 2/4 của client http: SEND_CROPS_TO_OPENAI_DECISIONS")
+    parser.add_argument("--dry-run-upload", action="store_true",
+                        help="không bao giờ gửi (luôn dùng client giả); ghi MỘT upload manifest cho cả lệnh: các crop "
+                             "sẽ gửi, kèm sha256 và chi phí ước tính")
+    args = parser.parse_args(argv)
+    if args.decisions_config and not args.decisions_out:
+        parser.error("--decisions-config cần --decisions-out")
+    if not args.decisions_config and any((args.decisions_client, args.decisions_out, args.decisions_approval,
+                                          args.decisions_upload_manifest, args.allow_network, args.allow_upload,
+                                          args.confirmation, args.dry_run_upload,
+                                          args.decisions_max_requests is not None)):
+        parser.error("các cờ của nhánh shadow chỉ dùng cùng --decisions-config")
+    if args.decisions_max_requests is not None and args.decisions_max_requests < 0:
+        parser.error("--decisions-max-requests không được âm")
+    return args
 
 
 def replay_mode(args):
@@ -1455,14 +1515,14 @@ def frame_range(text, clip, mode):
     return first, stop
 
 
-def run_clip(clip, settings, sources, ai, mode, frames, passages, tolerance, image_dir):
+def run_clip(clip, settings, sources, ai, mode, frames, passages, tolerance, image_dir, shadow=None):
     """Chạy một clip và trả về phần báo cáo của riêng nó; `passages` là kết quả của load_reference hoặc None."""
-    result = replay_clip(clip, settings, ai, mode, frames[0], frames[1], image_dir)
+    result = replay_clip(clip, settings, ai, mode, frames[0], frames[1], image_dir, shadow)
     alignment = None
     if passages is not None:
         alignment = align_items(result["items"], passages["passages"], tolerance)
         alignment.update((key, passages[key]) for key in ("passages_outside_range", "range_seconds", "reference"))
-    return {
+    report = {
         "clip": clip.describe(),
         "settings": settings,
         "settings_sources": sources,
@@ -1473,9 +1533,138 @@ def run_clip(clip, settings, sources, ai, mode, frames, passages, tolerance, ima
         "score": score_items(result["items"], clip.group, clip.expected_count, settings["min_observations"]),
         "alignment": alignment,
     }
+    if "decisions" in result:
+        report["decisions"] = result["decisions"]
+    return report
 
 
-def run(args, argv, ai):
+# ---------------------------------------------------------------- nhánh shadow Decisions (kế hoạch pha 1)
+
+
+def decisions_refusal(clip):
+    """Lý do nhánh shadow không được chạy trên clip này, hoặc None. Clip kiểm tra niêm phong không bao giờ được
+    đưa cho nhánh shadow (kể cả với --sealed-test): túi giữ lại riêng của Decisions chỉ mở ở pha 4, với file duyệt riêng."""
+    if is_sealed(clip.group) or sealed_name(clip.name) or any(sealed_name(Path(f["path"]).name) for f in clip.files):
+        return f"{clip.name} là clip KIỂM TRA niêm phong: nhánh shadow Decisions không bao giờ nhận clip này."
+    return None
+
+
+def decisions_command(args, run_name, client=None, state_dir=None):
+    """Phần chung của nhánh shadow cho MỘT lệnh replay (một clip hay cả buổi quay); None nếu không có
+    --decisions-config. Cấu hình và lược đồ được đọc một lần, trước khi chạy clip nào. Mọi clip của lệnh dùng chung MỘT
+    ngân sách (trần của lượt chạy là trần của cả lệnh), MỘT bộ ngắt mạch (401, 403, 400, 3xx, hết hạn mức hay key bị
+    trả lại ở một clip thì các clip sau của lệnh không gửi nữa) và, với --dry-run-upload, MỘT upload manifest: file
+    duyệt chỉ gắn với một upload_manifest_sha256. `client`, `state_dir`: chỉ để test (client tiêm vào; thư mục trạng
+    thái tạm)."""
+    if not args.decisions_config:
+        return None
+    if args.sealed_test:
+        raise ClipError("Không chạy nhánh shadow Decisions cùng --sealed-test.")
+    try:
+        from decisions_shadow.budget import Budget
+        from decisions_shadow.config import load_shadow_config
+        from decisions_shadow.gate import GateFlags
+        from decisions_shadow.runtime import DryRunManifest
+        from decisions_shadow.schema import load_decision_schema
+        from decisions_shadow.worker import Breaker
+
+        cfg = load_shadow_config(args.decisions_config)
+        schema_path = Path(cfg["decision_schema_file"])
+        if not schema_path.is_absolute():
+            schema_path = config.BASE_DIR / schema_path
+        schema = load_decision_schema(schema_path)
+        if not cfg["enabled"]:
+            raise ClipError(f"Cấu hình shadow {args.decisions_config} đang tắt (enabled = false).")
+        flags = GateFlags(client=args.decisions_client, allow_network=args.allow_network,
+                          allow_upload=args.allow_upload, confirmation=args.confirmation or "",
+                          approval_path=args.decisions_approval, upload_manifest_path=args.decisions_upload_manifest,
+                          dry_run_upload=args.dry_run_upload)
+        return {"config": cfg, "schema": schema, "flags": flags, "client": client, "state_dir": state_dir,
+                "budget": Budget(cfg, cap_requests=args.decisions_max_requests),
+                "breaker": Breaker(cfg["breaker"]["consecutive_failures"], cfg["breaker"]["cooldown_s"]),
+                "manifest": DryRunManifest() if args.dry_run_upload else None,
+                "out": Path(args.decisions_out), "run_name": run_name}
+    except ClipError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - cấu hình hỏng là câu báo cho người chạy, không phải traceback
+        raise ClipError(f"Nhánh shadow Decisions: {exc}")
+
+
+def decisions_runtime(args, clip, settings, run_name, client=None, ai=None, command=None):
+    """Dựng nhánh shadow cho một clip; None nếu không có --decisions-config. `command`: phần chung của lệnh
+    (decisions_command); bỏ trống thì dựng riêng cho clip này."""
+    if not args.decisions_config:
+        return None
+    if command is None:
+        command = decisions_command(args, run_name, client)
+    refusal = decisions_refusal(clip)
+    if refusal:
+        raise ClipError(refusal)
+    models = model_hashes(settings)
+    folder = Path(args.decisions_out) / f"{run_name}-{clip.name}"[:120]
+    if folder.exists():
+        raise ClipError(f"Thư mục kết quả shadow {folder} đã có; không ghi đè.")
+    try:
+        from decisions_shadow.contract import RunInfo
+        from decisions_shadow.gate import SourceInfo
+        from decisions_shadow.runtime import ShadowRuntime
+
+        # Tên các file video đi cùng nguồn để nhánh shadow tự từ chối clip niêm phong, độc lập với kiểm tra ở trên.
+        source = SourceInfo("clip", clip.name, tuple(f["sha256"] for f in clip.files),
+                            files=tuple(Path(f["path"]).name for f in clip.files))
+        run = RunInfo("replay", folder.name, None, clip.name,
+                      clip.files[0]["sha256"] if len(clip.files) == 1 else None)
+        return ShadowRuntime(command["config"], command["schema"], run, folder, flags=command["flags"],
+                             source=source, block_submit=args.mode in ("all", "every"), client=command["client"],
+                             log=print, models=models, dry_run_upload=args.dry_run_upload, budget=command["budget"],
+                             breaker=command["breaker"], manifest=command["manifest"], state_dir=command["state_dir"])
+    except Exception as exc:  # noqa: BLE001 - lỗi khi dựng nhánh shadow chỉ làm clip này bị từ chối, không thành traceback
+        raise ClipError(f"Không dựng được nhánh shadow: {exc}")
+
+
+def finish_decisions(command, report, clip_reports):
+    """Sau clip cuối của lệnh. Với --dry-run-upload: ghi MỘT upload manifest cho cả lệnh (mọi clip đã chạy) vào
+    --decisions-out và in sha256 của nó, là giá trị chủ dự án ghi vào upload_manifest_sha256 của file duyệt.
+    False nếu không ghi được manifest."""
+    if command is None:
+        return True
+    breaker = command["breaker"].state()
+    report["decisions_command"] = {"budget": command["budget"].state(), "breaker": breaker}
+    if breaker["stopped"]:
+        print(f"\nShadow Decisions: ngắt mạch đã dừng cả lệnh ({breaker['stopped']}); từ lúc đó không clip nào của "
+              "lệnh gửi gì nữa.")
+    manifest = command["manifest"]
+    if manifest is None or not manifest.runs:
+        return True
+    name = f"{command['run_name']}-upload-manifest"
+    number = 1
+    try:
+        command["out"].mkdir(parents=True, exist_ok=True)
+        while True:
+            try:
+                path, digest = manifest.write(command["out"] / (f"{name}.json" if number == 1
+                                                                else f"{name}-{number}.json"))
+                break
+            except FileExistsError:
+                number += 1
+    except OSError as exc:
+        print(f"KHÔNG GHI ĐƯỢC UPLOAD MANIFEST vào {command['out']}: {exc}")
+        return False
+    info = {"path": str(path), "sha256": digest, "count": manifest.count, "estimated_usd": manifest.estimated_usd,
+            "clips": len(manifest.runs)}
+    report["decisions_command"]["upload_manifest"] = info
+    for clip_report in clip_reports:
+        if clip_report.get("decisions") is not None:
+            clip_report["decisions"].update(upload_manifest=str(path), upload_manifest_sha256=digest)
+    print(f"\nUpload manifest của cả lệnh (dry-run, CHƯA gửi gì): {path}")
+    print(f"  {manifest.count} crop từ {len(manifest.runs)} clip, ước tính {manifest.estimated_usd} USD; "
+          f"sha256 {digest}")
+    print("  Chủ dự án duyệt đúng các con số này: ghi sha256 trên vào upload_manifest_sha256 của file duyệt. Lô thật "
+          "chạy đúng lệnh này với --decisions-client http, đủ các khóa và --decisions-upload-manifest <file trên>.")
+    return True
+
+
+def run(args, argv, ai, decisions_client=None, decisions_state_dir=None):
     target = Path(args.path)
     mode = replay_mode(args)
     label = {"all": "all", "every": f"every{mode['step']}", "realtime": "realtime"}[mode["name"]]
@@ -1486,6 +1675,8 @@ def run(args, argv, ai):
     if mode["name"] != "all":
         print("  Chế độ này chỉ xử lý một phần số khung và kết quả phụ thuộc khung bắt đầu: chạy đủ các pha "
               "(--phase) rồi mới so hai phiên bản.")
+    # Nhánh shadow: cấu hình đọc một lần cho cả lệnh, trước clip đầu tiên (cấu hình sai thì biết ngay).
+    shadow_command = decisions_command(args, run_name, decisions_client, decisions_state_dir)
 
     if not target.is_dir():
         clip = open_clip(target, args.sealed_test, args.group, args.count)
@@ -1500,9 +1691,11 @@ def run(args, argv, ai):
         # Đọc file tham chiếu trước khi chạy: file sai thì biết ngay, không phải chờ chạy hết clip.
         passages = load_reference(args.reference, clip, settings, frames) if args.reference else None
         images = new_folder(args.save_events, run_name) if args.save_events else None
+        shadow = decisions_runtime(args, clip, settings, run_name, command=shadow_command)
         report.update(kind="clip", **run_clip(clip, settings, sources, ai, mode, frames, passages, args.tolerance,
-                                              images))
+                                              images, shadow))
         print_clip(report)
+        clip_reports = [report]
         code = 0
     else:
         if args.frames or args.group or args.count is not None:
@@ -1557,8 +1750,9 @@ def run(args, argv, ai):
                     print("  Không có file tham chiếu cho clip này.")
                 if args.use_clip_settings:
                     print("  " + clip_sources[1] + ": " + json.dumps({key: clip_settings[key] for key in CLIP_KEYS}))
+                shadow = decisions_runtime(args, clip, clip_settings, run_name, command=shadow_command)
                 reports.append(run_clip(clip, clip_settings, clip_sources, ai, mode, frames, passages, args.tolerance,
-                                        new_folder(images, name) if images else None))
+                                        new_folder(images, name) if images else None, shadow))
                 seen.update((file["sha256"], name) for file in clip.files)
                 print_clip(reports[-1])
             except ClipError as exc:
@@ -1572,7 +1766,10 @@ def run(args, argv, ai):
         report.update(kind="session", session=str(target), sealed_test=args.sealed_test, clips=reports,
                       skipped=skipped, refused=refused, flagged_clips=flagged_clips(reports), thresholds=thresholds,
                       **result)
+        clip_reports = reports
         code = 0 if result["verdict"] == "pass" else 1
+    if not finish_decisions(shadow_command, report, clip_reports):
+        code = 2
     if images:
         report["event_images"] = str(images)
         print(f"Ảnh của từng lệnh: {images}")
@@ -1587,12 +1784,15 @@ def run(args, argv, ai):
     return code
 
 
-def main(argv=None, ai=None):
-    """`ai` chỉ để test đưa AI giả vào; bỏ trống thì nạp hai model theo cấu hình đang dùng."""
+def main(argv=None, ai=None, decisions_client=None, decisions_state_dir=None):
+    """`ai` và `decisions_client` chỉ để test đưa AI giả và client Decisions giả vào; bỏ trống thì nạp hai model theo
+    cấu hình đang dùng, và client của nhánh shadow theo cấu hình shadow (mặc định "fake", không mạng).
+    `decisions_state_dir` cũng chỉ để test: thư mục trạng thái tạm thay cho thư mục cố định của máy
+    (%LOCALAPPDATA%\\CoffeeSorterAI\\decisions-state, decisions_shadow/budget.py)."""
     argv = sys.argv[1:] if argv is None else argv
     args = parse_args(argv)
     try:
-        return run(args, argv, ai)
+        return run(args, argv, ai, decisions_client, decisions_state_dir)
     except ClipError as exc:
         print(f"KHÔNG CHẠY: {exc}")
         return 2

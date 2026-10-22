@@ -630,7 +630,8 @@ Shadow chỉ bật cho một phiên khi đủ cả:
   upload manifest, chỉ có trần) và `OPENAI_API_KEY` trong môi trường của app.
 
 Mỗi phiên bật shadow ghi vào `data\decisions\live\app_live_s<số phiên>_<giờ>\` (`results.jsonl`, `crops\`, và
-`summary.json` khi xong). Khung log hiện một dòng cho mỗi hạt có ITEM ("OpenAI · hạt … · máy R: không chắc …") và một
+`summary.json` khi xong). Khung log hiện một dòng cho mỗi hạt có ITEM ("OpenAI · hạt … · máy R: AI chưa xếp được
+loại … · khả năng là quả cà phê …%") và một
 dòng tổng kết sau khi dừng phiên. Lúc dừng phiên, app không chờ: một luồng nền đợi các câu trả lời còn lại (tối đa
 `job_deadline_s` + 5 s) rồi ghi `summary.json`; đóng app trước lúc đó thì `results.jsonl` vẫn đủ các dòng đã ghi.
 Lỗi của response (429, hết hạn mức…) giữ thêm trong `request.history` các header `retry-after`, `x-ratelimit-*` và mã,

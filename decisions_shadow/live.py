@@ -22,7 +22,6 @@ from .schema import load_decision_schema
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 PREFIX = "Shadow Decisions"
-CHOICE_TEXT = {"uncertain": "không chắc"}
 LEVEL_TEXT = {"level1": "chín", "level2": "chưa chín", "level3": "khô/hỏng", "review_required": "cần xem lại"}
 
 
@@ -95,8 +94,8 @@ def live_runtime(session_id, settings, send_checked, config_path, out_root, *, l
                      f"Kết quả: {out}. Không cho quả của túi kiểm tra lên băng trong phiên này.")
 
 
-def _number(value):
-    return f"{value:.2f}".replace(".", ",") if isinstance(value, (int, float)) and not isinstance(value, bool) else "—"
+def _percent(value):
+    return f"{round(value * 100)}%" if isinstance(value, (int, float)) and not isinstance(value, bool) else "—"
 
 
 def describe_record(record):
@@ -111,11 +110,16 @@ def describe_record(record):
         choice = (answers.get("appearance_class") or {}).get("choice")
         coffee = (answers.get("is_coffee") or {}).get("probability")
         level = derived.get("quality_level")
-        text = CHOICE_TEXT.get(choice, choice or "?")
-        tail = f" · mức: {LEVEL_TEXT.get(level, level)}" if level and level != "review_required" else ""
+        # Hai câu hỏi khác nhau: loại (16 lớp, hoặc "không chắc" khi AI không xếp được) và khả năng đây là quả cà phê.
+        if choice == "uncertain":
+            kind = "AI chưa xếp được loại (chọn “không chắc”)"
+        else:
+            kind = f"AI xếp loại {choice or '?'}"
+            if level and level != "review_required":
+                kind += f" → {LEVEL_TEXT.get(level, level)}"
         latency = request.get("latency_ms")
         took = f" · {latency / 1000:.1f} s".replace(".", ",") if isinstance(latency, (int, float)) else ""
-        return f"{head}: {text} (là quả cà phê {_number(coffee)}){tail}{took}"
+        return f"{head}: {kind} · khả năng là quả cà phê {_percent(coffee)}{took}"
     reasons = ", ".join(str(r) for r in derived.get("review_reasons") or ()) or str(request.get("state"))
     history = request.get("history") or []
     last = history[-1] if history and isinstance(history[-1], dict) else {}

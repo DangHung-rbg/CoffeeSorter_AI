@@ -428,11 +428,12 @@ class RecordLinesAndErrorDetail(ShadowTestCase):
                     "answers": {"appearance_class": {"choice": "uncertain"}, "is_coffee": {"probability": 0.41}},
                     "derived": {"quality_level": "review_required", "review_reasons": ["is_coffee_uncertain"]}}
         self.assertEqual(describe_record(answered),
-                         "OpenAI · hạt 3 · làn 2 · máy R: không chắc (là quả cà phê 0,41) · 0,6 s")
+                         "OpenAI · hạt 3 · làn 2 · máy R: AI chưa xếp được loại (chọn “không chắc”) · khả năng là quả "
+                         "cà phê 41% · 0,6 s")
         decided = dict(answered, answers={"appearance_class": {"choice": "level1_fresh_red"},
                                           "is_coffee": {"probability": 0.97}},
                        derived={"quality_level": "level1", "review_reasons": []})
-        self.assertIn("level1_fresh_red (là quả cà phê 0,97) · mức: chín", describe_record(decided))
+        self.assertIn("AI xếp loại level1_fresh_red → chín · khả năng là quả cà phê 97%", describe_record(decided))
         limited = {"seq": 9, "lane": 1, "local": {"route": "D"},
                    "request": {"state": "review_required",
                                "history": [{"http_status": 429, "error": "rate_limited", "retry_after_s": 60.0}]},

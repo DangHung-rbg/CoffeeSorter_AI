@@ -488,5 +488,41 @@ class RecordLinesAndErrorDetail(ShadowTestCase):
             self.assertEqual(len((Path(folder) / "results.jsonl").read_text(encoding="utf-8").splitlines()), 4)
 
 
+class YellowSchemaVariant(ShadowTestCase):
+    """Biến thể coffee_decisions_v1_vang: đúng một lớp mới (level2_yellow, Mức 2); mọi thứ khác như lược đồ mặc định."""
+
+    def test_only_the_yellow_class_is_added_and_it_maps_to_level2(self):
+        from decisions_shadow.mapping import derive_quality
+        from decisions_shadow.parser import parse_response
+        from decisions_shadow.schema import SCHEMA_DIR, load_decision_schema
+
+        variant = load_decision_schema(SCHEMA_DIR / "coffee_decisions_v1_vang.json")
+        base = SCHEMA.choices()
+        at = base.index("level2_red_yellow") + 1
+        self.assertEqual(variant.choices(), base[:at] + ["level2_yellow"] + base[at:])
+        self.assertEqual(variant.level_of_class, dict(SCHEMA.level_of_class, level2_yellow="level2"))
+        self.assertEqual(variant.intro_text, SCHEMA.intro_text)
+        for question in SCHEMA.questions:
+            other = variant.question(question["name"])
+            if question["name"] == SCHEMA.appearance:
+                self.assertEqual(other["instructions"], question["instructions"])
+            else:
+                self.assertEqual(other, question)
+        self.assertNotEqual(variant.sha256, SCHEMA.sha256)
+        rest = 0.1 / (len(variant.choices()) - 1)
+        answer = {"answers": [], "model": "gpt-6-luna", "usage": {"input_tokens": 1200}}
+        for q in variant.questions:
+            if q["type"] == "predicate":
+                value = {"is_coffee": 0.97, "is_husk_intact": 0.95}.get(q["name"], 0.05)
+                answer["answers"].append({"type": "predicate", "name": q["name"], "probability": value})
+            else:
+                probabilities = [{"value": v, "probability": 0.9 if v == "level2_yellow" else rest}
+                                 for v in variant.choices()]
+                answer["answers"].append({"type": "choice", "name": q["name"], "choice": "level2_yellow",
+                                          "confidence": 0.9, "probabilities": probabilities})
+        result = derive_quality(parse_response(answer, variant), variant, config())
+        self.assertEqual((result.quality_level, result.review_required), ("level2", False))
+
+
 if __name__ == "__main__":
     unittest.main()

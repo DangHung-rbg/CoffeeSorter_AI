@@ -46,10 +46,14 @@ def fallback_record(record, exc):
 
 
 class SinkThread(threading.Thread):
-    def __init__(self, path, header, workers):
+    def __init__(self, path, header, workers, on_record=None):
+        """on_record: hàm gọi trong luồng ghi với mỗi bản ghi kết quả đã nằm trong file (app dùng để đưa một dòng lên
+        khung log). Lỗi của nó chỉ được đếm, không bao giờ làm dừng luồng ghi."""
         super().__init__(daemon=True, name="decisions-sink")
         self.path = path
         self.workers = int(workers)
+        self.on_record = on_record
+        self.callback_errors = 0
         self.queue = queue.SimpleQueue()
         self.handle = open(path, "x", encoding="utf-8", newline="\n")
         self.written = 0
@@ -104,6 +108,11 @@ class SinkThread(threading.Thread):
             self._count(record)
         except Exception as exc:  # noqa: BLE001 - dòng đã nằm trong file; chỉ phần đếm bị sai
             self.error = redact_message(f"đếm bản ghi: {type(exc).__name__}: {exc}")
+        if self.on_record is not None and isinstance(record, dict) and record.get("record_type") == RECORD_TYPE:
+            try:
+                self.on_record(record)
+            except Exception:  # noqa: BLE001 - phần hiển thị hỏng không được làm mất bản ghi sau
+                self.callback_errors += 1
 
     def _count(self, record):
         if not isinstance(record, dict) or record.get("record_type") != RECORD_TYPE:
@@ -158,4 +167,4 @@ class SinkThread(threading.Thread):
                 "quality_levels": dict(self.levels), "records_by_lane": dict(self.records_by_lane),
                 "no_stable_crop_by_lane": dict(self.no_stable_by_lane), "error": self.error,
                 "write_errors": self.write_errors, "replaced_records": self.replaced,
-                "lost_after_close": self.lost_after_close}
+                "lost_after_close": self.lost_after_close, "callback_errors": self.callback_errors}

@@ -297,6 +297,16 @@ class ShadowWorker:
             except queue.Full:
                 pass
 
+    def wait_closed(self, timeout_s):
+        """App, sau close(): chờ các worker thoát. Không job nào trong hàng được gửi nữa (chúng ra stopped_before_send);
+        chỉ lần gửi đang chạy được chạy nốt, tới hạn của chính nó."""
+        end = time.monotonic() + float(timeout_s)
+        for thread in self.threads:
+            thread.join(timeout=max(0.0, end - time.monotonic()))
+        return {"completed": self.completed, "abandoned": self.abandoned,
+                "workers_alive": sum(t.is_alive() for t in self.threads),
+                "duplicate_records_blocked": self.duplicate_records}
+
     def drain(self, timeout_s):
         """Replay: chờ hàng rỗng và worker rảnh; quá hạn thì job còn lại ra stopped_before_send."""
         self.accepting = False
@@ -608,7 +618,8 @@ class ShadowWorker:
                 reason = _reason(exc)
                 info["possible_duplicate_billing"] |= bool(exc.possible_duplicate_billing)
                 info["history"].append({"attempt": attempt, "client_request_id": client_request_id, "error": reason,
-                                        "http_status": exc.http_status, "latency_ms": _round(exc.latency_ms)})
+                                        "http_status": exc.http_status, "latency_ms": _round(exc.latency_ms),
+                                        **_error_detail(exc.headers, exc.retry_after_s)})
                 info.update(_headers(exc.headers))
                 self.ledger.transition(job.fruit_key, RequestState.RETRYABLE, reason)
                 self.breaker.failure()
@@ -632,7 +643,8 @@ class ShadowWorker:
             except PermanentError as exc:
                 reason = _reason(exc)
                 info["history"].append({"attempt": attempt, "client_request_id": client_request_id, "error": reason,
-                                        "http_status": exc.http_status, "latency_ms": _round(exc.latency_ms)})
+                                        "http_status": exc.http_status, "latency_ms": _round(exc.latency_ms),
+                                        **_error_detail(exc.headers)})
                 info.update(_headers(exc.headers))
                 self.breaker.failure(stop_run_reason=reason if exc.stop_run else None)
                 return self._final(job, None, reason, crop=crop, dedup=dedup, request=info,
@@ -736,6 +748,22 @@ def _headers(headers):
     headers = headers if isinstance(headers, dict) else {}
     return {key: redact_message(headers[key], 200) if isinstance(headers[key], str) else headers[key]
             for key in ("x_request_id", "openai_processing_ms", "openai_version") if headers.get(key) is not None}
+
+
+ERROR_DETAIL_KEYS = ("retry_after", "x_ratelimit_limit_requests", "x_ratelimit_remaining_requests",
+                     "x_ratelimit_reset_requests", "x_ratelimit_limit_tokens", "x_ratelimit_remaining_tokens",
+                     "x_ratelimit_reset_tokens", "error_code", "error_type", "error_message")
+
+
+def _error_detail(headers, retry_after_s=None):
+    """Chi tiết của MỘT lần thử lỗi, cho history: header giới hạn tốc độ, mã lỗi (client đã che key và cắt ngắn) và số
+    giây Retry-After đã đọc được. Chỉ các giá trị có mặt."""
+    headers = headers if isinstance(headers, dict) else {}
+    detail = {key: redact_message(headers[key], 300) if isinstance(headers[key], str) else headers[key]
+              for key in ERROR_DETAIL_KEYS if headers.get(key) is not None}
+    if isinstance(retry_after_s, (int, float)) and not isinstance(retry_after_s, bool):
+        detail["retry_after_s"] = round(float(retry_after_s), 3)
+    return detail
 
 
 def _round(value):

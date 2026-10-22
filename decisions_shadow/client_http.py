@@ -34,6 +34,13 @@ MAX_BODY = 1024 * 1024
 BEARER = re.compile(r"Bearer\s+[A-Za-z0-9._\-]+")
 KEY_CHARS = re.compile(r"[A-Za-z0-9._-]+")  # mọi ký tự khác (CR/LF, dấu cách, chữ có dấu) làm hỏng header
 SEND_BLOCK = 64 * 1024
+# Trong thông báo lỗi của OpenAI: key đã bị che một phần ("sk-proj-****abcd" vẫn lộ 4 ký tự cuối), mã tổ chức và project.
+PARTIAL_KEY = re.compile(r"sk-\S+")
+ACCOUNT_ID = re.compile(r"\b(org|proj|user)[-_][A-Za-z0-9]+")
+# Header được giữ lại khi response là lỗi: cho biết 429 chạm giới hạn nào và phải chờ bao lâu.
+ERROR_HEADERS = ("retry-after", "x-ratelimit-limit-requests", "x-ratelimit-remaining-requests",
+                 "x-ratelimit-reset-requests", "x-ratelimit-limit-tokens", "x-ratelimit-remaining-tokens",
+                 "x-ratelimit-reset-tokens")
 
 
 class _Secret:
@@ -56,6 +63,11 @@ def redact(text, secret=None):
     if secret is not None and secret.reveal():
         text = text.replace(secret.reveal(), "***")
     return text[:1000]
+
+
+def mask_error_text(text):
+    """Thông báo lỗi của OpenAI đã qua redact: che thêm key bị che một phần và mã tổ chức, project, người dùng."""
+    return ACCOUNT_ID.sub(lambda m: f"{m.group(1)}-***", PARTIAL_KEY.sub("sk-***", str(text)))
 
 
 def _has_text(value, text):
@@ -282,6 +294,19 @@ class HttpDecisionsClient:
         value = response.getheader(name)
         return None if value is None else redact(value, self._secret)
 
+    def _error_detail(self, response, parsed):
+        """Header giới hạn tốc độ và mã lỗi của một response lỗi: chỉ các giá trị có mặt, đã che key, cắt ngắn."""
+        detail = {}
+        for name in ERROR_HEADERS:
+            value = self._header(response, name)
+            if value is not None:
+                detail[name.replace("-", "_")] = value[:100]
+        error = parsed.get("error") if isinstance(parsed, dict) and isinstance(parsed.get("error"), dict) else {}
+        for key, limit in (("code", 100), ("type", 100), ("message", 300)):
+            if isinstance(error.get(key), str):
+                detail[f"error_{key}"] = mask_error_text(redact(error[key], self._secret))[:limit]
+        return detail
+
     def _limit_s(self, timeout_s):
         """Hạn tổng của một lần thử: timeout_s của worker nếu là số dương, không thì connect_s + read_s + 2."""
         number = isinstance(timeout_s, (int, float)) and not isinstance(timeout_s, bool)
@@ -352,6 +377,8 @@ class HttpDecisionsClient:
                 if not isinstance(parsed, dict):
                     raise PermanentError("malformed_response", http_status=200, latency_ms=latency, headers=info)
                 return ClientResult(body=parsed, http_status=200, latency_ms=latency, headers=info)
+            # Lỗi: giữ thêm những gì cho biết vì sao (429 chạm giới hạn nào, phải chờ bao lâu), đã che key.
+            info.update(self._error_detail(response, parsed))
             kind = classify_http_error(status, parsed)
             if kind.kind == "transient":
                 raise RetryableError(kind.reason, http_status=status, latency_ms=latency, headers=info,

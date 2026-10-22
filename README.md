@@ -613,3 +613,25 @@ Câu trả lời của client `fake` chỉ suy ra từ màu trung bình của cr
 Câu trả lời của Decisions không bao giờ được dùng làm nhãn (`label_source_allowed: false` trong mọi bản ghi).
 
 Kiểm tra (không cần mạng, không cần key): `python -m unittest discover -s tests -p "test_decisions_*.py" -v`.
+
+### Trong app với camera thật (pha 3a)
+
+Mở bằng `CHAY_APP_DECISIONS.bat` trong worktree: script hỏi key (không hiện chữ, chỉ nằm trong tiến trình), chép
+`settings.json` của máy sang `data\settings.json` của worktree rồi mở app từ worktree. Phiên được ghi vào cơ sở dữ liệu
+của worktree; thư mục máy `D:\Project\CoffeeSorter_AI` không bị sửa. Khi app đóng, script quét kết quả, cơ sở dữ liệu
+và cài đặt: không được có key.
+
+Shadow chỉ bật cho một phiên khi đủ cả:
+- ô **"Gửi crop tới OpenAI (shadow)"** được chọn. Ô này bỏ chọn mỗi lần mở app, khóa lại khi phiên chạy, và không bao giờ
+  được lưu vào `data\settings.json` hay `sessions.settings`. Trong app nó đứng thay cho các cờ lúc chạy của replay;
+- phiên **"Chỉ xem AI"** (PREVIEW). Phiên điều khiển ESP32 không bao giờ có shadow ở pha này;
+- nguồn là **camera thật**, không phải file video;
+- `data\decisions_shadow.json` bật; với client `http`, cổng còn đòi file duyệt có `live_camera_allowed: true` (không cần
+  upload manifest, chỉ có trần) và `OPENAI_API_KEY` trong môi trường của app.
+
+Mỗi phiên bật shadow ghi vào `data\decisions\live\app_live_s<số phiên>_<giờ>\` (`results.jsonl`, `crops\`, và
+`summary.json` khi xong). Khung log hiện một dòng cho mỗi hạt có ITEM ("OpenAI · hạt … · máy R: không chắc …") và một
+dòng tổng kết sau khi dừng phiên. Lúc dừng phiên, app không chờ: một luồng nền đợi các câu trả lời còn lại (tối đa
+`job_deadline_s` + 5 s) rồi ghi `summary.json`; đóng app trước lúc đó thì `results.jsonl` vẫn đủ các dòng đã ghi.
+Lỗi của response (429, hết hạn mức…) giữ thêm trong `request.history` các header `retry-after`, `x-ratelimit-*` và mã,
+loại, thông báo lỗi (đã che key), để biết đã chạm giới hạn nào.

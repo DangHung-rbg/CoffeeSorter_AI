@@ -4,6 +4,7 @@ import copy
 import dataclasses
 import hashlib
 import json
+import threading
 from pathlib import Path
 
 from .budget import Budget, SentLedger
@@ -103,12 +104,14 @@ class DryRunManifest:
 class ShadowRuntime:
     def __init__(self, config, schema, run, out_dir, *, flags, source, block_submit=False, client=None, log=None,
                  models=None, environ=None, dry_run_upload=False, budget=None, manifest=None, state_dir=None,
-                 breaker=None):
+                 breaker=None, on_record=None, on_finished=None):
         """budget: Budget dùng chung cho mọi lượt chạy của một lệnh (None: Budget riêng). breaker: worker.Breaker dùng
         chung cho mọi lượt chạy của một lệnh, để lỗi dừng lượt chạy (401, 403, 400, 3xx, hết hạn mức, key bị trả lại) ở
         một clip dừng cả các clip sau (None: worker tự dựng Breaker riêng). manifest: DryRunManifest chung của lệnh
         dry-run (None: lượt chạy tự ghi upload-manifest.json). state_dir: thư mục trạng thái của client http (None: thư
-        mục cố định của máy, budget.STATE_DIR; test đưa thư mục tạm)."""
+        mục cố định của máy, budget.STATE_DIR; test đưa thư mục tạm). on_record: hàm gọi trong luồng ghi với mỗi bản ghi
+        đã ghi xuống file (app: một dòng trên khung log). on_finished: hàm gọi với summary (hoặc None nếu lỗi) khi
+        finish_in_background xong."""
         if config["decision_schema_sha256"] and config["decision_schema_sha256"] != schema.sha256:
             raise ConfigError("sha256 của lược đồ khác decision_schema_sha256 trong cấu hình.")
         # Clip kiểm tra niêm phong ("kiem-tra-*", cố định, cộng tiền tố thêm của cấu hình): từ chối với MỌI client,
@@ -167,7 +170,7 @@ class ShadowRuntime:
         try:
             crops_dir.mkdir()
             workers = int(config["queue"]["workers"])
-            self.sink = SinkThread(self.out_dir / "results.jsonl", self.header, workers)
+            self.sink = SinkThread(self.out_dir / "results.jsonl", self.header, workers, on_record=on_record)
             self.observer = ShadowObserver(self, block_submit=block_submit,
                                            max_errors=config["observer"]["max_errors"], log=log)
             self.worker = ShadowWorker(config, schema, client, self.sink, self.ledger, self.guard, self.budget,
@@ -181,6 +184,8 @@ class ShadowRuntime:
         self.worker.start()
         self.closed = False
         self.summary = None
+        self.on_finished = on_finished
+        self._finisher = None
 
     def _discard(self, crops_dir):
         """Dựng hỏng giữa chừng: xóa đúng những gì vừa tạo (thư mục mới, rỗng), để không để lại thư mục kết quả."""
@@ -199,6 +204,39 @@ class ShadowRuntime:
             self.closed = True
             self.worker.close()
 
+    def finish_in_background(self):
+        """App dừng phiên (kế hoạch mục 5.3): close() ngay, nên sau khi bấm Dừng không job nào trong hàng được gửi nữa
+        (chúng ra stopped_before_send); chỉ lần gửi đang chạy được chạy nốt. Một luồng nền chờ worker thoát, đóng file
+        kết quả, ghi summary.json rồi gọi on_finished; luồng GUI và luồng AI không chờ. App tắt trước khi xong thì luồng
+        nền mất theo; results.jsonl vẫn đủ các dòng đã ghi (mỗi dòng được flush)."""
+        if self._finisher is not None or self.summary is not None:
+            return
+        self.close()
+        self._finisher = threading.Thread(target=self._finish, daemon=True, name="decisions-finish")
+        self._finisher.start()
+
+    def finish_now(self):
+        """Như finish_in_background nhưng chờ ngay tại chỗ (cổng đóng: không có lần gửi nào để chờ)."""
+        if self._finisher is not None or self.summary is not None:
+            return self.summary
+        self.close()
+        return self._finish()
+
+    def _finish(self):
+        try:
+            timeouts = self.config["timeouts"]
+            drained = self.worker.wait_closed(timeouts["connect_s"] + timeouts["read_s"] + 5)
+            self.sink.join(timeout=10)
+            summary = self._write_summary(drained)
+        except Exception:  # noqa: BLE001 - luồng nền không có ai để báo lỗi ngoài on_finished(None)
+            summary = None
+        if self.on_finished is not None:
+            try:
+                self.on_finished(summary)
+            except Exception:  # noqa: BLE001
+                pass
+        return summary
+
     def drain(self, timeout_s=None):
         """Replay: chờ mọi job xong rồi đóng file; trả về và ghi summary.json."""
         if self.summary is not None:
@@ -207,6 +245,9 @@ class ShadowRuntime:
         self.closed = True
         drained = self.worker.drain(timeout_s)
         self.sink.join(timeout=10)
+        return self._write_summary(drained)
+
+    def _write_summary(self, drained):
         self.summary = {
             "results": str(self.out_dir / "results.jsonl"),
             "client": self.gate.client,

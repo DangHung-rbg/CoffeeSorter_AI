@@ -32,7 +32,7 @@ def item_command(session, sequence, lane, route):
     if (
         not 0 < session < 2**32
         or not 0 < sequence < 2**32
-        or lane not in range(1, 5)
+        or lane not in range(1, config.NUM_LANES + 1)
         or route not in "UDRX"
         or len(route) != 1
     ):
@@ -91,7 +91,7 @@ class LaneTracker:
 
     def update(self, detections, width, trigger_y, direction="down", lane_of=None):
         lane = lane_of or (
-            lambda b: min(4, max(1, int(((b[0] + b[2]) / 2) / width * 4) + 1))
+            lambda b: min(config.NUM_LANES, max(1, int(((b[0] + b[2]) / 2) / width * config.NUM_LANES) + 1))
         )
         center = lambda b: ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
         for t in self.tracks.values():
@@ -612,7 +612,7 @@ class GateTracker:
     def update(self, detections, width, height, trigger_y, direction="down", lane_of=None, when=None):
         """Trả về (các vết thấy ở khung này kèm độ tin của detector, các vết phải phát lệnh ngay bây giờ)."""
         lane = lane_of or (
-            lambda b: min(4, max(1, int(((b[0] + b[2]) / 2) / width * 4) + 1))
+            lambda b: min(config.NUM_LANES, max(1, int(((b[0] + b[2]) / 2) / width * config.NUM_LANES) + 1))
         )
         sign = 1.0 if direction == "down" else -1.0
         gate = sign * trigger_y

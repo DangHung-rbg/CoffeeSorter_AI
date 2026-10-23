@@ -1,4 +1,4 @@
-# Coffee Sorter AI — 4 làn, 2 khối đánh, 3 thùng
+# Coffee Sorter AI — 3 làn, 2 khối đánh, 3 thùng
 
 Bố trí đang dùng (máy ba ngả, kế hoạch `'D'` từ 2026-10-23: **khối 2 đánh hạt lỗi và hạt chưa chắc**):
 
@@ -17,8 +17,7 @@ Màn hình có **ba cột đếm**: “Chưa chín” (khối 1), “Chín” (c
 DỪNG trước khi đưa tay vào băng. (Lời nhắc này nằm ngay trên tab Giám sát, dưới bảng đếm, và ở cuối tab Cấu hình.)
 
 **Kế hoạch này là `SORT_PLAN = 'D'` của firmware máy 3 làn (mục 9, mặc định từ 2026-10-23).** Từ tối 2026-10-09
-tới 2026-10-23 máy chạy `'T'`: khối 2 đánh hết, hạt chín rơi chung thùng với hạt lỗi. Firmware 4 làn ở mục 4 cũng
-chạy như `'D'`. Chữ trên màn hình app (tiêu đề tab Giám sát, bảng đếm, dòng `AI sẵn sàng…` trong nhật ký) viết theo
+tới 2026-10-23 máy chạy `'T'`: khối 2 đánh hết, hạt chín rơi chung thùng với hạt lỗi. Chữ trên màn hình app (tiêu đề tab Giám sát, bảng đếm, dòng `AI sẵn sàng…` trong nhật ký) viết theo
 kế hoạch `'D'`; nếu ESP32 còn mang firmware 3 làn chưa nạp lại (`'T'`) hoặc `SORT_PLAN = 'R'`, app tự nhận ra trong
 phiên chạy máy và đổi tiêu đề tab Giám sát thành cảnh báo nền đỏ nói bo đó đang làm gì (`ESP32 CHẠY KẾ HOẠCH T…` /
 `ESP32 CHẠY KẾ HOẠCH R…`, mục 6); app chỉ báo, không dừng phiên. Lệnh app gửi xuống ESP32 giống hệt nhau ở cả ba
@@ -83,8 +82,8 @@ cho tên màu; ngưỡng chắc chắn, bảng đếm, lệnh gửi ESP32 và l�
 
 ## 3. Chạy xem AI trước
 
-1. Đặt camera nhìn từ trên xuống, thấy đủ 4 làn **trước khối 1**. Các làn phải khớp
-   bốn vùng chia đều theo chiều ngang ảnh; camera đặt cố định, không lia/zoom lúc chạy.
+1. Đặt camera nhìn từ trên xuống, thấy đủ 3 làn **trước khối 1**, rồi vẽ 3 vùng làn ở tab Cấu hình (chưa vẽ thì
+   app chia ảnh thành 3 cột đều nhau theo chiều ngang); camera đặt cố định, không lia/zoom lúc chạy.
 2. Tab **Cấu hình**: camera `0` hoặc `1` cho webcam; có thể nhập URL camera điện thoại
    hoặc đường dẫn video lưu sẵn. Video lưu sẵn chỉ được dùng để xem AI.
 3. Chọn chiều đi trong ảnh và vị trí vạch camera. Hạt phải được thấy trước khi qua vạch;
@@ -121,34 +120,15 @@ Model có phát hiện giả trên ảnh đen/trắng trơn khi thử; phát hi�
 sẽ không được đếm. Cần kiểm tra phông băng, ánh sáng và video thật trước khi chạy máy.
 Báo cáo validation trong gói train không phải kiểm định băng chuyền thực tế.
 
-## 4. Nạp ESP32 mới
+## 4. Nạp ESP32
 
-> **Máy 3 làn (đã bỏ làn 4): dùng firmware và hướng dẫn ở mục 9, không nạp firmware của mục này.**
->
-> Firmware 4 làn của mục này chạy như kế hoạch `'D'`: khối 2 đánh hạt nâu/đen và hạt chưa chắc, hạt đỏ ra cuối
-> băng, khớp với chữ trên màn hình app. Nó không tự báo kế hoạch, nên nhật ký có một dòng `CHÚ Ý: ESP32 không tự báo
-> kế hoạch (…)` sau `<ARMED:…>`.
+Máy có **3 làn × 2 khối**: nạp firmware và làm theo hướng dẫn ở mục 9 (`firmware/CoffeeSorter_ESP32_3Lan`). Bản
+firmware 4 làn cũ (`firmware/CoffeeSorter_ESP32`) đã bỏ khỏi dự án ngày 2026-10-23 (còn trong lịch sử git). Từ ngày
+đó app chỉ nói chuyện với firmware COFFEE3: bo còn mang firmware cũ bị từ chối lúc bắt tay (`Không có firmware
+COFFEE3 …`), nạp lại là hết. **Code thử cảm biến→đánh cũ không tương thích app này.**
 
-**Code thử cảm biến→đánh cũ không tương thích app này.**
-
-Mở `firmware/CoffeeSorter_ESP32/CoffeeSorter_ESP32.ino` bằng Arduino IDE.
-Giữ `sorter_core.h` trong cùng thư mục. Chọn board ESP32 Dev Module (ESP32 classic/WROOM),
-nạp firmware rồi đóng Serial Monitor để app sử dụng COM. Tốc độ firmware là 115200.
-Mapping giữ nguyên bảng chân đã gửi:
-
-| Vị trí | OUT cảm biến | GPIO S/IN MOSFET | Đầu ra tải |
-|---|---|---|---|
-| Khối 1, làn 1 | 27 | 26 | A CH1 |
-| Khối 1, làn 2 | 32 | 18 | A CH2 |
-| Khối 1, làn 3 | 33 | 19 | A CH3 |
-| Khối 1, làn 4 | 25 | 23 | A CH4 |
-| Khối 2, làn 1 | 34 | 21 | B CH1 |
-| Khối 2, làn 2 | 35 | 22 | B CH2 |
-| Khối 2, làn 3 | 36 / VP | 16 | B CH3 |
-| Khối 2, làn 4 | 39 / VN | 17 | B CH4 |
-
-Firmware mặc định cảm biến active LOW, MOSFET active HIGH. Nguồn cảm biến 3.3V,
-mỗi OUT kéo lên 3.3V bằng 10k; GPIO34/35/36/39 không có kéo lên nội.
+Đấu dây (chân cụ thể ở bảng mục 9): firmware mặc định cảm biến active LOW, MOSFET active HIGH. Nguồn cảm biến 3.3V,
+mỗi OUT kéo lên 3.3V bằng 10k; GPIO34/35/36 không có kéo lên nội.
 MOSFET nhận tín hiệu 3.3V đã phải thử LED trước; S/IN kéo xuống GND 10k.
 Cuộn solenoid dùng nguồn riêng đúng điện áp định mức, diode vạch về cuộn +.
 Thứ tự giắc MOSFET phải theo nhãn board, không suy từ màu dây. Không cấp 12/24V vào GPIO.
@@ -161,20 +141,21 @@ Thứ tự giắc MOSFET phải theo nhãn board, không suy từ màu dây. Kh�
 - Chọn đúng COM, baud 115200; bỏ “Chỉ xem AI”.
 - Bấm BẮT ĐẦU, chờ dòng **ESP32: SẴN SÀNG · có thể cấp hạt** rồi mới cấp hạt.
 - Thử từng làn và từng nhóm trước khi cấp nhiều hạt.
-- Tab Cấu hình có 8 hàng **Chờ / Đánh / Nghỉ**. Chỉnh khi đã dừng, lưu rồi bắt đầu lại.
+- Tab Cấu hình có 6 hàng **Chờ / Đánh / Nghỉ** (3 làn × 2 khối). Chỉnh khi đã dừng, lưu rồi bắt đầu lại.
   Chờ tính từ lúc cảm biến tại đúng khối thấy hạt, không phải từ lúc camera thấy hạt.
   Đánh sớm → tăng Chờ; đánh trễ → giảm Chờ. Mặc định 100 / 80 / 300 ms chỉ để thử.
   Chọn Đánh/Nghỉ theo giới hạn xung và chu kỳ làm việc của cuộn.
 
 Laptop gửi quyết định cho **mọi hạt**. ESP32 ghép FIFO với cảm biến
 khối 1 theo từng làn; hạt xanh/vàng bị tách ở khối 1 sẽ không vào danh sách khối 2.
-Hạt còn lại được ghép với cảm biến khối 2; firmware 4 làn (kế hoạch cũ) chỉ kích solenoid khối 2 cho hạt
-nâu/đen/chưa chắc, còn firmware 3 làn của mục 9 mặc định kích solenoid khối 2 cho **mọi** vật tới cảm biến của nó.
+Hạt còn lại được ghép với cảm biến khối 2; với kế hoạch `'D'` (mặc định, mục 9) khối 2 kích solenoid cho hạt lỗi,
+hạt chưa chắc và vật không có lệnh, còn hạt chín đi qua tới cuối băng.
 Firmware có giới hạn hàng đợi, thời gian chờ hạt, kiểm tra xung chồng nhau và heartbeat.
 Nếu không khớp/thất lạc hạt/hết thời gian thì tắt tất cả solenoid và hủy hàng đợi.
 App dừng phiên; không tự nối lại hàng đợi cũ sau rút USB/reset ESP32.
 
-Thời gian tối đa chờ hạt trong `sorter_core.h`: camera→khối1 8 giây, khối1→khối2 15 giây.
+Thời gian tối đa chờ hạt (`FIRST_MAX_AGE_MS` / `SECOND_MAX_AGE_MS` đầu file `.ino` ở mục 9): camera→khối1 8 giây,
+khối1→khối2 15 giây.
 Nếu băng chậm/khoảng cách dài cần chỉnh hai hằng số rồi nạp lại. Khi mất ánh xạ,
 dừng cấp hạt, làm trống băng và khởi động phiên mới.
 
@@ -206,8 +187,8 @@ thứ tự ở khối 2 có thể lệch; cần hiệu chỉnh cơ khí và th�
   (khối 2 đánh hạt lỗi và chưa chắc). Trong mỗi phiên chạy máy, app đọc dòng `<INFO:3LAN:…>` của firmware 3 làn (in
   lúc khởi động và ngay sau mỗi lần ARM): `KHOI2_DANH_LOAI` hoặc dòng không ghi kế hoạch (firmware trước 2026-10-09)
   = khớp, nhật ký có một dòng `ESP32 chạy kế hoạch D: KHỐI 2 ĐÁNH LỖI + CHƯA CHẮC, khớp với màn hình (…)`.
-  `KHOI2_DANH_TAT_CA` (`'T'`) hoặc `KHOI2_DANH_CHIN` (`'R'`) = không khớp. Với firmware không in dòng đó (bản 4 làn,
-  bo không reset khi mở cổng) app suy ra kế hoạch khi khối 2 **cho một hạt đi qua** (`…:2:PASS`): hạt đỏ đi qua =
+  `KHOI2_DANH_TAT_CA` (`'T'`) hoặc `KHOI2_DANH_CHIN` (`'R'`) = không khớp. Với firmware không in dòng đó (bản cũ hơn
+  2026-10-09) app suy ra kế hoạch khi khối 2 **cho một hạt đi qua** (`…:2:PASS`): hạt đỏ đi qua =
   `'D'`, hạt nâu/đen hoặc chưa chắc đi qua = `'R'`. Trước đó, nếu dòng ngay sau `<ARMED:…>` không phải
   `<INFO:3LAN:…>` và app chưa biết kế hoạch, nhật ký có MỘT dòng `CHÚ Ý: ESP32 không tự báo kế hoạch (…)`: bo ấy
   mang firmware cũ hơn bản 2026-10-09 (tiêu đề chưa đổi). Không khớp: tiêu đề tab Giám sát đổi thành nền đỏ, nói
@@ -307,9 +288,9 @@ dòng `LƯU Ý: chưa ghi được mã kiểm tra…`.
 
 ## 9. Firmware cho máy 3 làn (`firmware/CoffeeSorter_ESP32_3Lan`)
 
-Dành cho máy **2 khối × 3 làn** (đã bỏ làn 4 ở cả hai khối), ESP32 classic / WROOM-32. **Giao thức không đổi** (ở app chỉ
-chữ trên màn hình đổi theo kế hoạch phân loại): COFFEE2 giống hệt bản 4 làn ở mục 4 (app vẫn gửi 8 hàng thời gian và nhận đủ 8 xác nhận; hàng 4 và 8
-là của làn 4, firmware nhận rồi bỏ). Ba làn chạy độc lập.
+Dành cho máy **2 khối × 3 làn**, ESP32 classic / WROOM-32. Giao thức **COFFEE3** (từ 2026-10-23): như COFFEE2 cũ
+nhưng bảng thời gian chỉ còn 6 hàng, hàng i = kênh i ở bảng dưới; bắt tay `<HELLO:3>` / `<READY:COFFEE3>`. App và
+firmware cũ (COFFEE2, 8 hàng) không nói chuyện được với bản mới. Ba làn chạy độc lập.
 
 **Kế hoạch phân loại.** Hằng số `SORT_PLAN` ở đầu file `.ino` (mục 2 của file), sửa một ký tự rồi nạp lại:
 - `'D'` (**mặc định từ 2026-10-23**, máy ba ngả, chữ trên màn hình app viết theo kế hoạch này): khối 1 đánh hạt
@@ -324,8 +305,8 @@ là của làn 4, firmware nhận rồi bỏ). Ba làn chạy độc lập.
 - `'R'`: khối 1 đánh hạt xanh (U); khối 2 chỉ đánh hạt AI báo là chín (R); hạt D, X và hạt AI không gửi lệnh không
   bị khối nào đánh, chạy tới cuối băng. Đặt thùng: khối 1 = hạt xanh, khối 2 = hạt chín, cuối băng = hạt loại.
 
-Bo đang chạy kế hoạch nào: dòng `<INFO:3LAN:A:KHOI2_DANH_TAT_CA:…>` (`'R'`: `…KHOI2_DANH_CHIN…`, `'D'`:
-`…KHOI2_DANH_LOAI…`) lúc khởi động; dòng `<INFO:3LAN:A:KHOI2_DANH_TAT_CA>` **ngay sau mỗi lần app ARM** (đầu mỗi
+Bo đang chạy kế hoạch nào: dòng `<INFO:3LAN:A:KHOI2_DANH_LOAI:…>` (`'T'`: `…KHOI2_DANH_TAT_CA…`, `'R'`:
+`…KHOI2_DANH_CHIN…`) lúc khởi động; dòng `<INFO:3LAN:A:KHOI2_DANH_LOAI>` **ngay sau mỗi lần app ARM** (đầu mỗi
 phiên, kể cả khi bo không reset lúc app mở cổng); và dòng thứ hai của lệnh `S`. Hai dòng `INFO` có trong nhật ký
 của app, và app đọc chúng để đối chiếu với chữ trên màn hình (mục 6: tiêu đề đỏ khi bo chạy kế hoạch khác). Phần
 còn lại của mục này viết từ khi máy chạy kế hoạch `'T'`; chỗ nào `'R'` / `'D'` khác thì ghi trong ngoặc.
@@ -343,15 +324,13 @@ solenoid khối 2 của làn đó. Lệnh đang chờ của làn đó (nếu có
 | Hạt mà khối 2 bỏ phát vì solenoid còn bận (`SKIP` / `NOTE:BUSY`), hoặc khối 2 đánh hụt | Cuối băng |
 
 Cuối băng bình thường **trống**: thấy hạt ở cuối băng nghĩa là khối 2 đã bỏ phát (hai hạt cùng làn quá sát nhau)
-hoặc đánh hụt (chỉnh Chờ / Đánh của hàng 5–7). (`'R'`: D, X, hạt AI sót và hạt xanh bị bỏ phát chạy tới cuối băng;
+hoặc đánh hụt (chỉnh Chờ / Đánh của hàng 4–6). (`'R'`: D, X, hạt AI sót và hạt xanh bị bỏ phát chạy tới cuối băng;
 hạt xanh bị khối 1 đánh hụt mà có hạt chín đi sát sau thì bị khối 2 đánh vào thùng hạt chín, kể cả khi đã đặt
 MIN / MAX. `'D'`: R chạy tới cuối băng.)
 
-**Không nạp bản 4 làn của mục 4 cho máy này**: bản đó đọc GPIO25/39 (nay bỏ trống) và kích GPIO23/17.
-
 **Hai việc phải làm trước khi chạy hạt thật:**
 1. **Vẽ đúng 3 vùng làn trong app** (tab Cấu hình → Vẽ vùng làn → LƯU CẤU HÌNH). Chưa vẽ thì app chia ảnh thành
-   4 cột: hạt bị gán sai làn, và hạt đầu tiên rơi vào cột thứ tư làm firmware báo `<FAULT:ITEM_LANE4>`, phiên dừng.
+   3 cột đều nhau: hạt dễ bị gán sai làn.
 2. **Đo thời gian hạt đi rồi đặt `…_MIN_AGE_MS` / `…_MAX_AGE_MS`** (xem "Thời gian hạt đi" bên dưới). Cho tới lúc
    đó phải thả hạt thưa.
 
@@ -360,14 +339,13 @@ MIN / MAX. `'D'`: R chạy tới cuối băng.)
 | 1 | Khối 1, làn 1 | 27 | 26 | 1 |
 | 2 | Khối 1, làn 2 | 32 | 18 | 2 |
 | 3 | Khối 1, làn 3 | 33 | 19 | 3 |
-| 4 | Khối 2, làn 1 | 34 | 21 | 5 |
-| 5 | Khối 2, làn 2 | 35 | 22 | 6 |
-| 6 | Khối 2, làn 3 | 36 / VP | 16 | 7 |
+| 4 | Khối 2, làn 1 | 34 | 21 | 4 |
+| 5 | Khối 2, làn 2 | 35 | 22 | 5 |
+| 6 | Khối 2, làn 3 | 36 / VP | 16 | 6 |
 
 Chân và cực tính lấy nguyên từ sketch thử `Test_6_CamBien_6_Solenoid.ino`: cảm biến có hạt = LOW, MOSFET HIGH =
-solenoid có điện, 115200 baud. Firmware không cấu hình, không đọc và không kích chân nào của làn 4. Bảng thời gian
-trong app vẫn có 8 hàng: sáu hàng ở bảng trên ghi đúng chân của máy 3 làn, hàng 4 và 8 (làn 4) không dùng.
-Điều kiện đấu dây như đoạn cuối mục 4, và phải kiểm tra lại trên máy:
+solenoid có điện, 115200 baud. Bảng thời gian trong app có 6 hàng, đúng thứ tự kênh ở bảng trên.
+Điều kiện đấu dây (cũng ghi ở mục 4), phải kiểm tra lại trên máy:
 - OUT cảm biến tương thích 3,3 V và **không thả nổi**; nếu OUT là open-collector thì phải có điện trở kéo lên 10k
   tới 3,3 V (GPIO34/35/36 không có kéo lên nội). Kiểm tra: băng trống, gõ `S`, cả 6 `RAW` phải là 1.
 - Mỗi S/IN của MOSFET **phải có điện trở kéo xuống 10k**. Trong lúc ESP32 reset hoặc đang nạp, 6 chân này thả nổi
@@ -378,10 +356,11 @@ trong app vẫn có 8 hàng: sáu hàng ở bảng trên ghi đúng chân của 
 `sorter_core3.h` trong cùng thư mục. Tools → Board → **ESP32 Dev Module**, các mục khác trong Tools **để mặc
 định**, chọn đúng cổng COM, bấm Upload. Không thấy cổng COM: cài driver USB của board (CP210x hoặc CH340). IDE
 đứng ở `Connecting....`: giữ nút BOOT trên board tới khi bắt đầu ghi. Mở Serial Monitor (115200, Newline) sẽ thấy
-`<READY:COFFEE2>` và `<INFO:3LAN:A:KHOI2_DANH_TAT_CA:…>`; hai dòng này chỉ in một lần lúc khởi động, không thấy thì bấm nút EN hoặc
+`<READY:COFFEE3>` và `<INFO:3LAN:A:KHOI2_DANH_LOAI:…>`; hai dòng này chỉ in một lần lúc khởi động, không thấy thì bấm nút EN hoặc
 gõ `H`. **Đóng Serial Monitor trước khi chạy app.**
 Trên laptop này bản firmware biên dịch và liên kết xong khi dựng đúng như Arduino IDE (ESP32 Dev Module, mọi mục
-Tools mặc định): 314140 byte flash (23 %), 28516 byte RAM (8 %), không cảnh báo (cả với `SORT_PLAN = 'R'` và `'D'`). Nếu IDE báo
+Tools mặc định): 313856 byte flash (23 %), 28516 byte RAM (8 %), không cảnh báo, với `SORT_PLAN = 'D'` và giao thức
+COFFEE3 (biên dịch lại bằng arduino-cli ngày 2026-10-23). Nếu IDE báo
 `An Application Control policy has blocked this file` thì một trong ba điều sau đã xảy ra: có mục Tools bị đổi
 khỏi mặc định, gói esp32 đã được cập nhật khỏi 3.3.10, hoặc IDE không được dùng hơn 30 ngày (IDE xóa bản core
 dựng sẵn và Windows chặn công cụ dựng lại nó). Đặt các mục Tools về mặc định, hoặc biên dịch trên máy tính khác.
@@ -407,7 +386,7 @@ Khác sketch thử: không có chế độ `ON` (cảm biến → solenoid) và 
   (khối 2 đánh mọi thứ), nên hạt lạ vào thùng hạt chín. (`'R'`: khối 2 không đánh hạt lạ, nó chạy tới cuối băng;
   `'D'`: khối 2 đánh hạt lạ như hạt chưa chắc.) Khi phiên đang chạy **không đưa tay hay vật lạ qua cảm biến**:
   ở kế hoạch `'T'` **bất cứ thứ gì đi qua cảm biến khối 2 đều bị solenoid đánh, kể cả bàn tay**. Bấm DỪNG trước.
-- `'B'`: như bản 4 làn. Gặp các trường hợp đó thì `<FAULT:…>`, tắt hết, app dừng phiên. Ở kế hoạch `'T'` cũng vậy:
+- `'B'`: gặp các trường hợp đó thì `<FAULT:…>`, tắt hết, app dừng phiên. Ở kế hoạch `'T'` cũng vậy:
   vật đi qua cảm biến khối 2 mà không có lệnh AI đang chờ → `<FAULT:UNMATCHED_SENSOR2>`.
 
 Chính sách A **không bỏ qua cảm biến hỏng**. Hai giới hạn (cũng ở đầu file `.ino`, đặt 0 để tắt) vẫn tắt hết và
@@ -448,7 +427,7 @@ và hết phiên thành `unconfirmed`. `'D'`: hạt R ghi `block2_PASS`.) App kh
   (`'R'`: không hạt nào của làn ấy bị đánh, tất cả chạy ra cuối băng).
 - **`SKIP` ở khối 2** (hoặc `NOTE:BUSY:2`) nghĩa là một hạt đã chạy ra cuối băng. Thấy nhiều: thả hạt thưa hơn,
   hoặc giảm cột Nghỉ
-  của hàng 5, 6, 7 trong app cho tới khi Đánh + Nghỉ ngắn hơn khoảng cách gần nhất giữa hai hạt cùng làn.
+  của hàng 4, 5, 6 trong app cho tới khi Đánh + Nghỉ ngắn hơn khoảng cách gần nhất giữa hai hạt cùng làn.
 - Thấy nhiều `EARLY`: `…_MIN_AGE_MS` đang đặt lớn hơn thời gian hạt đi thật, hoặc vạch camera / tốc độ băng đã đổi.
 
 Dòng `<NACK:NOT_CLEAR…>` (app báo `Không nhận xác nhận cho <ARM:…>`): ESP32 từ chối bắt đầu phiên, và phần đuôi của
@@ -459,11 +438,11 @@ hoặc một OUT cảm biến đang thả nổi. Làm trống băng; gõ `S` tr�
 cổng, firmware từ chối `ARM` trong 1 giây đầu nên vài dòng `NACK` lúc bắt tay là bình thường.
 
 Các lỗi tắt hết và dừng phiên ở cả hai chính sách: `HEARTBEAT_LOST` (mất tín hiệu laptop quá 1,2 giây),
-`BAD_COMMAND`, `BAD_CONFIG`, `ITEM_LANE4` (app gửi hạt cho làn 4: chưa vẽ 3 vùng làn), `ITEM_REJECTED` (lệnh sai,
-sai phiên, làn ngoài 1–4), `SESSION_CONFLICT`, `QUEUE1_FULL` / `QUEUE2_FULL` / `SHOT_QUEUE_FULL` (hàng đợi đầy; cảm
+`BAD_COMMAND`, `BAD_CONFIG`, `ITEM_REJECTED` (lệnh sai,
+sai phiên, làn ngoài 1–3), `SESSION_CONFLICT`, `QUEUE1_FULL` / `QUEUE2_FULL` / `SHOT_QUEUE_FULL` (hàng đợi đầy; cảm
 biến khối 1 nháy liên tục gây `QUEUE2_FULL`; `SHOT_QUEUE_FULL` chỉ gặp khi cột Chờ lớn hơn 8 lần (Đánh + Nghỉ) và cảm
 biến nháy liên tục; ở kế hoạch `'T'` mỗi lần cảm biến khối 2 nháy là một phát được hẹn dù không có hạt, nên giữ Chờ
-của hàng 5, 6, 7 nhỏ hơn 8 lần (Đánh + Nghỉ), ví dụ Đánh 30 + Nghỉ 20 thì Chờ dưới 400), `RX_OVERFLOW`, `TX_OVERFLOW`, `PULSE_LIMIT` (một cuộn có điện quá 3,1 giây: chốt an toàn thứ
+của hàng 4, 5, 6 nhỏ hơn 8 lần (Đánh + Nghỉ), ví dụ Đánh 30 + Nghỉ 20 thì Chờ dưới 400), `RX_OVERFLOW`, `TX_OVERFLOW`, `PULSE_LIMIT` (một cuộn có điện quá 3,1 giây: chốt an toàn thứ
 hai), `SENSOR_STUCK_KxLy`. Chỉ ở chính sách A: `SENSOR_SILENT_KxLy`. Chỉ ở chính sách B: `UNMATCHED_SENSOR1/2`,
 `STALE_ITEM`, `STALE_QUEUE`, `PULSE_OVERLAP`.
 

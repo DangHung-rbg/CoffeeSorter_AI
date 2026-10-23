@@ -4,6 +4,8 @@ import csv, json, sqlite3
 from datetime import datetime
 from pathlib import Path
 
+import config
+
 
 def now():
     return datetime.now().astimezone().isoformat(timespec="milliseconds")
@@ -92,13 +94,14 @@ class Store:
             )
 
     def stats(self, session):
-        result = {i: {r: 0 for r in "UDRX"} for i in range(1, 5)}
+        # Các làn của máy, cộng thêm làn 4 nếu phiên cũ (máy 4 làn, trước 09/10/2026) có hạt ở đó.
+        result = {i: {r: 0 for r in "UDRX"} for i in range(1, config.NUM_LANES + 1)}
         for row in self.db.execute(
             "SELECT lane,route,COUNT(*) n FROM items WHERE session_id=? GROUP BY lane,route",
             (session,),
         ):
-            result[row["lane"]][row["route"]] = row["n"]
-        return result
+            result.setdefault(row["lane"], {r: 0 for r in "UDRX"})[row["route"]] = row["n"]
+        return dict(sorted(result.items()))
 
     def sessions(self, query=""):
         return self.db.execute(

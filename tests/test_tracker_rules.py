@@ -21,6 +21,21 @@ from domain import FrameClock, GateTracker, shared
 from pipeline import FramePipeline
 from test_tracker import H, TWO_LANES, VOTES, W, items, path, play, scene, steps
 
+
+# Các cảnh tổng hợp trong tệp này đặt quả theo 4 cột đều nhau và không vẽ vùng làn: chúng được viết khi app còn chia
+# ảnh không có vùng làn thành 4 cột. Logic theo vết và chấm điểm không phụ thuộc số cột, nên tệp này giữ 4 cột. Máy
+# thật có 3 làn (config.NUM_LANES = 3) được kiểm ở test_app.ThreeLaneTests.
+_NUM_LANES = config.NUM_LANES
+
+
+def setUpModule():
+    config.NUM_LANES = 4
+
+
+def tearDownModule():
+    config.NUM_LANES = _NUM_LANES
+
+
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "demo_fruit.json"
 
 

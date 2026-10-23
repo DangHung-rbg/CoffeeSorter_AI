@@ -70,8 +70,9 @@ def draw_guides(out, settings):
             2,
         )
     if not regions:
-        for i in range(1, 4):
-            cv2.line(out, (round(w*i/4), 0), (round(w*i/4), h), (220, 220, 220), 1)
+        for i in range(1, config.NUM_LANES):
+            x = round(w * i / config.NUM_LANES)
+            cv2.line(out, (x, 0), (x, h), (220, 220, 220), 1)
     gate = round(h * settings["trigger_fraction"])
     cv2.line(out, (0, gate), (w, gate), (0, 160, 255), 2)
 

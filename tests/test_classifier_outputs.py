@@ -34,6 +34,21 @@ import video_thread
 from domain import Track, item_command, route_from_probabilities
 from storage import Store
 
+
+# Các cảnh tổng hợp trong tệp này đặt quả theo 4 cột đều nhau và không vẽ vùng làn: chúng được viết khi app còn chia
+# ảnh không có vùng làn thành 4 cột. Logic theo vết và chấm điểm không phụ thuộc số cột, nên tệp này giữ 4 cột. Máy
+# thật có 3 làn (config.NUM_LANES = 3) được kiểm ở test_app.ThreeLaneTests.
+_NUM_LANES = config.NUM_LANES
+
+
+def setUpModule():
+    config.NUM_LANES = 4
+
+
+def tearDownModule():
+    config.NUM_LANES = _NUM_LANES
+
+
 SIZE = 8  # cạnh ảnh mà classifier giả nhận
 RED, GREEN, BLUE, YELLOW, GRAY, BLACK = (0, 0, 255), (0, 255, 0), (255, 0, 0), (0, 255, 255), (128, 128, 128), (0, 0, 0)
 # Classifier giả 3 nhóm, đầu ra theo thứ tự U, R, D: U đọc kênh lục, R đọc kênh đỏ, D đọc kênh lam.

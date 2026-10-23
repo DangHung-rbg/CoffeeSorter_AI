@@ -1,4 +1,4 @@
-"""Bốn làn song song; khối 1 tách chưa chín (xanh/vàng), khối 2 tách hạt lỗi (nâu/đen) và hạt AI chưa chắc; hạt chín
+"""Ba làn song song; khối 1 tách chưa chín (xanh/vàng), khối 2 tách hạt lỗi (nâu/đen) và hạt AI chưa chắc; hạt chín
 chạy tới cuối băng."""
 
 from pathlib import Path
@@ -7,7 +7,7 @@ BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 SETTINGS_PATH = DATA_DIR / "settings.json"
 DB_PATH = DATA_DIR / "coffee_sorter.sqlite3"
-NUM_LANES = 4
+NUM_LANES = 3
 COLORS = ("green", "yellow", "red", "brown", "black")
 COLOR_LABELS = dict(zip(COLORS, ("Xanh", "Vàng", "Đỏ", "Nâu", "Đen")))
 # Tên bốn nhóm (cột route) đã lưu: U rời băng ở khối 1; D và X rời băng ở khối 2; R chạy tới cuối băng.
@@ -29,8 +29,9 @@ COLOR_GROUP = {"green": "U", "yellow": "U", "red": "R", "brown": "D", "black": "
 # Tên nhóm và màu khung vẽ lên ảnh AI khi classifier chỉ biết nhóm (chữ của OpenCV không có dấu tiếng Việt).
 GROUP_NAMES = {"U": "chua-chin", "R": "chin", "D": "kho"}
 GROUP_BGR = {"U": (0, 210, 140), "R": (0, 0, 240), "D": (70, 110, 170)}
-SENSOR_PINS = (27, 32, 33, 25, 34, 35, 36, 39)
-MOSFET_PINS = (26, 18, 19, 23, 21, 22, 16, 17)
+# Chân của 6 kênh theo thứ tự K1L1, K1L2, K1L3, K2L1, K2L2, K2L3 (firmware 3 làn); chỉ để hiển thị.
+SENSOR_PINS = (27, 32, 33, 34, 35, 36)
+MOSFET_PINS = (26, 18, 19, 21, 22, 16)
 DEFAULTS = {
     "camera": "0",
     "detector": str(BASE_DIR / "models" / "best.onnx"),
@@ -69,7 +70,7 @@ DEFAULTS = {
     "track_weak_conf": 0.6,
     # Vùng từng làn (tứ giác, toạ độ 0–1 theo ảnh); rỗng = chia đều ảnh như cũ.
     "lanes": [],
-    "timings": [[100, 80, 300] for _ in range(8)],
+    "timings": [[100, 80, 300] for _ in range(2 * NUM_LANES)],
 }
 LOG_MAX_LINES = 1000
-PROTOCOL_VERSION = "COFFEE2"
+PROTOCOL_VERSION = "COFFEE3"

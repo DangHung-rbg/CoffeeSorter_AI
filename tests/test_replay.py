@@ -16,6 +16,21 @@ import replay
 from quay_video import ClipWriter, read_summary, sha256_file, store_summary, update_summary
 from video_thread import LatestCamera
 
+
+# Các cảnh tổng hợp trong tệp này đặt quả theo 4 cột đều nhau và không vẽ vùng làn: chúng được viết khi app còn chia
+# ảnh không có vùng làn thành 4 cột. Logic theo vết và chấm điểm không phụ thuộc số cột, nên tệp này giữ 4 cột. Máy
+# thật có 3 làn (config.NUM_LANES = 3) được kiểm ở test_app.ThreeLaneTests.
+_NUM_LANES = config.NUM_LANES
+
+
+def setUpModule():
+    config.NUM_LANES = 4
+
+
+def tearDownModule():
+    config.NUM_LANES = _NUM_LANES
+
+
 SIZE = (320, 480)  # rộng, cao; cấu hình mặc định chia ảnh thành 4 làn rộng 80 px
 GATE = 0.8 * SIZE[1]
 PERIOD = 1 / 30

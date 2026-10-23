@@ -3,8 +3,8 @@
 // Board: ESP32 classic / WROOM-32 (Arduino IDE: "ESP32 Dev Module"). KHONG dung cho S3/WROVER.
 // Can goi board "esp32 by Espressif Systems" ban 3.x (da bien dich voi 3.3.10).
 // Giu file sorter_core3.h trong cung thu muc. Serial 115200 baud.
-// App tren laptop KHONG can sua: giao thuc COFFEE2 giong het ban 4 lan.
-// KHONG nap ban 4 lan (CoffeeSorter_ESP32) cho may nay: ban do doc va kich ca chan cua lan 4.
+// Giao thuc COFFEE3 voi app tren laptop: bang thoi gian 6 hang (3 lan x 2 khoi).
+// May chi co 3 lan; ban firmware 4 lan cu da bo khoi du an ngay 23/10/2026 (con trong lich su git).
 //
 // MAY LAM GI
 //   Camera + AI tren laptop gui cho moi hat: lan (1..3) va nhom
@@ -67,13 +67,12 @@
 //    1     Khoi 1 lan 1    GPIO27          GPIO26         1
 //    2     Khoi 1 lan 2    GPIO32          GPIO18         2
 //    3     Khoi 1 lan 3    GPIO33          GPIO19         3
-//    4     Khoi 2 lan 1    GPIO34          GPIO21         5
-//    5     Khoi 2 lan 2    GPIO35          GPIO22         6
-//    6     Khoi 2 lan 3    GPIO36 (VP)     GPIO16         7
-//   LAN 4 DA BO o ca hai khoi. Firmware nay khong cau hinh, khong doc, khong kich chan nao
-//   cua lan 4. Hang 4 va 8 trong bang cua app van duoc nhan (tra loi ACK) nhung khong dung.
-//   Lenh ITEM cho lan 4 bi tu choi (<FAULT:ITEM_LANE4>, tat het, dung phien):
-//   trong app phai VE DUNG 3 VUNG LAN truoc khi chay (chua ve thi app chia anh thanh 4 cot).
+//    4     Khoi 2 lan 1    GPIO34          GPIO21         4
+//    5     Khoi 2 lan 2    GPIO35          GPIO22         5
+//    6     Khoi 2 lan 3    GPIO36 (VP)     GPIO16         6
+//   May chi co 3 lan. Lenh ITEM cho lan ngoai 1..3 bi tu choi (<FAULT:ITEM_REJECTED>, tat het,
+//   dung phien). Trong app nen VE DUNG 3 VUNG LAN truoc khi chay (chua ve thi app chia anh thanh
+//   3 cot deu nhau).
 //   Cam bien: CO HAT = LOW. OUT cua cam bien phai tuong thich 3V3 va KHONG duoc tha noi: neu OUT
 //   la open-collector thi PHAI CO pull-up ngoai 10k len 3V3 (GPIO34/35/36 khong co pull-up noi).
 //   Kiem tra: bang trong, go S -> ca 6 RAW phai la 1.
@@ -119,7 +118,7 @@
 //   NOTE_GAP_MS                  khoang cach it nhat giua hai dong <NOTE:...>
 //   Thoi gian Cho / Danh / Nghi KHONG nam o day: chinh trong tab Cau hinh cua app.
 //
-// AN TOAN (giong ban 4 lan)
+// AN TOAN
 //   Tat ca 6 solenoid ve OFF khi: app bam dung (<ESTOP>), mat nhip tim cua laptop qua
 //   HEARTBEAT_MS, hoac co bat ky loi nao (<FAULT:...>). Chua ARM thi cam bien khong kich gi.
 //   Moi xung tu tat sau thoi gian Danh; khong xung nao dai qua PULSE_MAX_MS.
@@ -172,7 +171,7 @@ const char SORT_PLAN = 'D';
 //       qua cam bien khoi 2 deu bi danh, ke ca ban tay. Ke hoach 'R': vat di qua
 //       cam bien khoi 2 lay lenh dang cho cu nhat cua lan do, neu la lenh hat chin thi solenoid danh.
 //       Ke hoach 'D': bat cu thu gi di qua cam bien khoi 2 ma khong co lenh AI deu bi danh.
-// 'B': nhu ban 4 lan: gap cac truong hop tren thi <FAULT:...>, tat het, app dung phien.
+// 'B': gap cac truong hop tren thi <FAULT:...>, tat het, app dung phien.
 //       (Ke hoach 'T' + 'B': vat di qua cam bien khoi 2 ma khong co lenh AI -> <FAULT:UNMATCHED_SENSOR2>.)
 const char MISMATCH_POLICY = 'A';
 // Chinh sach A KHONG bo qua cam bien hong. Hai gioi han duoi day van tat het va dung phien:
@@ -369,11 +368,11 @@ void manualCommand(const char* s, uint32_t now) {
   }
 }
 
-// ====== GIAO THUC COFFEE2 (giong ban 4 lan) ======
+// ====== GIAO THUC COFFEE3 ======
 void processCommand(const char* s, uint32_t now) {
   if (s[0] == '<') { hostSeen = true; lastHostLine = now; }
   if (strcmp(s, "<PING>") == 0) { lastHost = now; queueLine("<PONG>"); return; }
-  if (strcmp(s, "<HELLO:2>") == 0) { queueLine("<READY:COFFEE2>"); return; }
+  if (strcmp(s, "<HELLO:3>") == 0) { queueLine("<READY:COFFEE3>"); return; }
   if (strcmp(s, "<ESTOP>") == 0) { sorter.stop(); queueLine("<ESTOP_ACK>"); return; }
   if (s[0] != '<') {
     // Lenh thu tay. Dang ARM thi KHONG nhan: xu ly nhu moi lenh sai khac (tat het, bao loi).
@@ -391,21 +390,17 @@ void processCommand(const char* s, uint32_t now) {
   char route = 0;
   int end = 0;
   if (sscanf(s, "<CFG:%lu:%lu:%lu:%lu>%n", &a, &b, &c, &d, &end) == 4 && end == int(strlen(s))) {
-    if (sorter.armed || a < 1 || a > 8 || b > 30000 || c < 1 || c > PULSE_MAX_MS || d > 30000) {
+    if (sorter.armed || a < 1 || a > CHANNELS || b > 30000 || c < 1 || c > PULSE_MAX_MS || d > 30000) {
       sorter.trip("BAD_CONFIG");
       return;
     }
     // Chua ARM: tat xung thu tay (neu co) truoc khi doi thoi gian, de khong xung nao bi keo dai.
     sorter.stop();
-    // Bang cua app co 8 hang: hang = khoi*4 + lan (dem tu 0). Lan thu tu (lan 4) khong ton tai:
-    // van tra loi ACK de app khong phai sua, nhung KHONG luu va KHONG dung.
-    const uint8_t row = uint8_t(a - 1), block = row / 4, lane = row % 4;
-    if (lane < LANES) {
-      Timing& t = sorter.timing[block * LANES + lane];  // 0..5
-      t.wait = uint32_t(b);
-      t.pulse = uint32_t(c);
-      t.rest = uint32_t(d);
-    }
+    // Bang cua app co 6 hang: hang i = kenh i = khoi*3 + lan (dem tu 1), cung thu tu voi SENSOR_PIN.
+    Timing& t = sorter.timing[a - 1];  // 0..5
+    t.wait = uint32_t(b);
+    t.pulse = uint32_t(c);
+    t.rest = uint32_t(d);
     queueLine("<ACK_CFG:%lu>", a);
     return;
   }
@@ -455,8 +450,7 @@ void processCommand(const char* s, uint32_t now) {
   }
   end = 0;
   if (sscanf(s, "<ITEM:%lu:%lu:%lu:%c>%n", &a, &b, &c, &route, &end) == 4 && end == int(strlen(s))) {
-    // Lan hop le la 1..3. Lan 4 (app chua ve 3 vung lan, con chia anh thanh 4 cot) co ten loi rieng.
-    if (sorter.armed && a == sessionToken && c == LANES + 1) { sorter.trip("ITEM_LANE4"); return; }
+    // Lan hop le la 1..3.
     if (!sorter.armed || a != sessionToken || b > UINT32_MAX || c < 1 || c > LANES ||
         !sorter.accept(uint32_t(b), uint8_t(c), route, now)) {
       sorter.trip("ITEM_REJECTED");
@@ -499,7 +493,7 @@ void setup() {
     sensors[ch].candidate = sensors[ch].stable = digitalRead(SENSOR_PIN[ch]) == SENSOR_ACTIVE;
     sensors[ch].since = bootTime;
   }
-  queueLine("<READY:COFFEE2>");
+  queueLine("<READY:COFFEE3>");
   queueLine("<INFO:3LAN:%c:KHOI2_DANH_%s:go H de xem lenh thu tay>", MISMATCH_POLICY, BLOCK2_HITS);
 }
 

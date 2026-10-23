@@ -83,8 +83,8 @@ OTHER_PLAN_LOG = {
     ),
 }
 # Firmware 3 làn từ 09/10/2026 in dòng <INFO:3LAN:...> NGAY SAU dòng <ARMED:...> của mỗi phiên mới. Bo không in dòng đó
-# (firmware 3 làn cũ hơn mà bo không reset khi mở cổng, firmware 4 làn) mang firmware cũ: khối 2 của nó đánh hạt lỗi
-# và chưa chắc như kế hoạch 'D', nhưng app không kiểm được.
+# mang firmware cũ hơn: khối 2 của nó đánh hạt lỗi và chưa chắc như kế hoạch 'D', nhưng app không kiểm được. (Từ
+# 23/10/2026 app chỉ nói chuyện với firmware COFFEE3, bản nào cũng in dòng đó; phần này chỉ để phòng hờ.)
 PLAN_UNNAMED_LOG = (
     "CHÚ Ý: ESP32 không tự báo kế hoạch (không có dòng <INFO:3LAN:...> ngay sau <ARMED:...>): bo này mang firmware "
     "cũ hơn bản 09/10/2026. Firmware cũ cũng cho khối 2 đánh hạt lỗi và chưa chắc, nhưng app chưa kiểm được. "
@@ -92,7 +92,7 @@ PLAN_UNNAMED_LOG = (
 )
 NOTE_HEAD = "Đếm theo AI tại vạch camera.\n"
 NOTE_TAIL = (
-    "\n\nMỗi lần BẮT ĐẦU tạo một phiên mới. Các phiên cũ vẫn được lưu.\n\nCamera phải nhìn 4 làn trước khối 1. "
+    "\n\nMỗi lần BẮT ĐẦU tạo một phiên mới. Các phiên cũ vẫn được lưu.\n\nCamera phải nhìn 3 làn trước khối 1. "
     "Làm trống băng trước khi chạy lại sau lỗi/mất kết nối."
 )
 
@@ -117,8 +117,8 @@ def board_plan_from_event(route, status):
     Kế hoạch 'T' hẹn phát (WAIT / ACT / SKIP) cho MỌI lệnh ở khối 2, không bao giờ cho đi qua (PASS). Vậy một dòng
     PASS của khối 2 nói được bo chạy kế hoạch nào: lệnh R đi qua = "D" (khối 2 đánh hạt lỗi và chưa chắc, đúng với
     màn hình); lệnh D hoặc X đi qua = "R" (khối 2 chỉ đánh hạt chín). Phản hồi mang số seq của chính lệnh đó (hạt
-    lệch thứ tự trong làn không làm sai). Dùng cho firmware không in dòng INFO (bản 4 làn, bo không reset khi mở
-    cổng); các bản đó không có kế hoạch 'T'. None = dòng này không nói được gì: khối 2 hẹn phát, khối 1, EXPIRED,
+    lệch thứ tự trong làn không làm sai). Dùng cho firmware không in dòng INFO (bản cũ hơn 09/10/2026); các bản
+    đó không có kế hoạch 'T'. None = dòng này không nói được gì: khối 2 hẹn phát, khối 1, EXPIRED,
     accepted..."""
     if status != "block2_PASS":
         return None
@@ -387,8 +387,8 @@ class MainWindow(QMainWindow):
         self.summary.setStyleSheet("font-size:17px;font-weight:bold;padding:10px;")
         right.addWidget(self.summary)
         # Máy ba ngả: cột = ba thùng (khối 1, cuối băng, khối 2) và tổng (xem shown_counts).
-        self.stats_table = self._table(["Chưa chín", "Chín", "Lỗi + chưa chắc", "Tổng"], 4)
-        self.stats_table.setVerticalHeaderLabels([f"Làn {i}" for i in range(1, 5)])
+        self.stats_table = self._table(["Chưa chín", "Chín", "Lỗi + chưa chắc", "Tổng"], config.NUM_LANES)
+        self.stats_table.setVerticalHeaderLabels([f"Làn {i}" for i in range(1, config.NUM_LANES + 1)])
         self.stats_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.ResizeToContents
         )
@@ -461,8 +461,8 @@ class MainWindow(QMainWindow):
             row.addWidget(item)
         form.addRow("Vùng xét hạt (ROI theo làn):", row)
         layout.addWidget(self.config_box)
-        # Hộp này chỉ có chân và thời gian; kế hoạch phân loại nằm ở tiêu đề tab Giám sát (firmware 4 làn chạy kế hoạch cũ).
-        self.hardware_box = QGroupBox("ESP32: 4 làn × 2 khối")
+        # Hộp này chỉ có chân và thời gian; kế hoạch phân loại nằm ở tiêu đề tab Giám sát.
+        self.hardware_box = QGroupBox(f"ESP32: {config.NUM_LANES} làn × 2 khối")
         hw = QFormLayout(self.hardware_box)
         self.port = QLineEdit()
         self.baud = QSpinBox()
@@ -479,11 +479,12 @@ class MainWindow(QMainWindow):
                 "Đánh (ms)",
                 "Nghỉ (ms)",
             ],
-            8,
+            2 * config.NUM_LANES,
         )
         self.timing_inputs = []
-        for i in range(8):
-            self.timings.setItem(i, 0, QTableWidgetItem(f"Khối {1+i//4} · làn {1+i%4}"))
+        lanes = config.NUM_LANES
+        for i in range(2 * lanes):
+            self.timings.setItem(i, 0, QTableWidgetItem(f"Khối {1+i//lanes} · làn {1+i%lanes}"))
             self.timings.setItem(i, 1, QTableWidgetItem(str(config.SENSOR_PINS[i])))
             self.timings.setItem(i, 2, QTableWidgetItem(str(config.MOSFET_PINS[i])))
             cells = []
@@ -584,7 +585,10 @@ class MainWindow(QMainWindow):
         self.tracker.setCurrentIndex(max(0, self.tracker.findData(s.get("tracker", config.DEFAULTS["tracker"]))))
         self._set_lanes(s.get("lanes") or [])
         timings = s.get("timings", config.DEFAULTS["timings"])
-        if not isinstance(timings, list) or len(timings) != 8:
+        if isinstance(timings, list) and len(timings) == 8:
+            # Cấu hình lưu từ bản app 4 làn (trước 23/10/2026): hàng 4 và 8 là của làn 4, đã bỏ.
+            timings = timings[0:3] + timings[4:7]
+        if not isinstance(timings, list) or len(timings) != 2 * config.NUM_LANES:
             timings = config.DEFAULTS["timings"]
         for cells, values in zip(self.timing_inputs, timings):
             for c, v in zip(cells, values):
@@ -894,7 +898,7 @@ class MainWindow(QMainWindow):
             self.on_fault("Không lưu được trạng thái lệnh: " + str(e))
             return
         if self.board_plan is None and status.startswith("block2_"):
-            # ESP32 chưa tự báo kế hoạch (firmware cũ, bo không reset khi mở cổng, firmware 4 làn): suy từ phản hồi
+            # ESP32 chưa tự báo kế hoạch (firmware cũ, bo không reset khi mở cổng): suy từ phản hồi
             # đầu tiên của khối 2. Việc đối chiếu này chỉ để BÁO: lỗi ở đây không bao giờ được dừng phiên.
             try:
                 row = self.store.db.execute(
@@ -935,6 +939,8 @@ class MainWindow(QMainWindow):
         stats = self.store.stats(self.session_id)
         totals = {r: sum(l[r] for l in stats.values()) for r in "UDRX"}
         for lane, row in stats.items():
+            if lane > config.NUM_LANES:
+                continue
             for c, value in enumerate(shown_counts(row)):
                 self.stats_table.setItem(lane - 1, c, QTableWidgetItem(str(value)))
         unripe, ripe, rejected, total = shown_counts(totals)

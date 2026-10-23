@@ -17,6 +17,21 @@ import config
 from domain import GateTracker, LaneTracker
 from pipeline import FramePipeline
 
+
+# Các cảnh tổng hợp trong tệp này đặt quả theo 4 cột đều nhau và không vẽ vùng làn: chúng được viết khi app còn chia
+# ảnh không có vùng làn thành 4 cột. Logic theo vết và chấm điểm không phụ thuộc số cột, nên tệp này giữ 4 cột. Máy
+# thật có 3 làn (config.NUM_LANES = 3) được kiểm ở test_app.ThreeLaneTests.
+_NUM_LANES = config.NUM_LANES
+
+
+def setUpModule():
+    config.NUM_LANES = 4
+
+
+def tearDownModule():
+    config.NUM_LANES = _NUM_LANES
+
+
 H, W = 480, 320
 VOTES = {"U": [0, 1, 0, 0, 0], "R": [0, 0, 1, 0, 0], "D": [0, 0, 0, 1, 0]}
 TWO_LANES = [[[0, 0], [0.5, 0], [0.5, 1], [0, 1]], [[0.5, 0], [1, 0], [1, 1], [0.5, 1]]]

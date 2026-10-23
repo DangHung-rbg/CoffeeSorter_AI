@@ -1,4 +1,4 @@
-"""COFFEE2: handshake, cấu hình, hàng đợi có ACK và heartbeat thực từ ESP32."""
+"""COFFEE3: handshake, cấu hình, hàng đợi có ACK và heartbeat thực từ ESP32."""
 
 from collections import deque
 import secrets, threading, time
@@ -69,7 +69,7 @@ class SerialManager(QThread):
             self.response_signal.emit(line)
             if line.startswith("<FAULT:"):
                 raise RuntimeError("ESP32 báo " + line)
-            if self.armed and line == "<READY:COFFEE2>":
+            if self.armed and line == "<READY:COFFEE3>":
                 raise RuntimeError(
                     "ESP32 vừa khởi động lại; hàng đợi cũ không còn hợp lệ"
                 )
@@ -106,7 +106,7 @@ class SerialManager(QThread):
 
     def run(self):
         try:
-            self.status_signal.emit("Đang xác nhận firmware COFFEE2")
+            self.status_signal.emit("Đang xác nhận firmware COFFEE3")
             self.ser = serial.Serial(
                 self.settings["port"],
                 self.settings["baud"],
@@ -119,10 +119,10 @@ class SerialManager(QThread):
             deadline = time.monotonic() + 6
             ready = False
             while time.monotonic() < deadline and not self.cancel.is_set():
-                self._send("<HELLO:2>")
+                self._send("<HELLO:3>")
                 end = time.monotonic() + 0.2
                 while time.monotonic() < end and not self.cancel.is_set():
-                    if "<READY:COFFEE2>" in self._pump():
+                    if "<READY:COFFEE3>" in self._pump():
                         ready = True
                         break
                     time.sleep(0.01)
@@ -132,7 +132,7 @@ class SerialManager(QThread):
                 raise InterruptedError()
             if not ready:
                 raise RuntimeError(
-                    "Không có firmware COFFEE2. Nạp file .ino đi kèm trước."
+                    "Không có firmware COFFEE3 (3 làn). Nạp file firmware/CoffeeSorter_ESP32_3Lan trước."
                 )
             for i, (delay, pulse, rest) in enumerate(self.settings["timings"], 1):
                 self._exchange(f"<CFG:{i}:{delay}:{pulse}:{rest}>", f"<ACK_CFG:{i}>")

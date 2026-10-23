@@ -1,4 +1,5 @@
-"""Bốn làn song song; khối 1 tách xanh/vàng, khối 2 tách mọi hạt còn lại ("hạt chín"); cuối băng không có thùng."""
+"""Bốn làn song song; khối 1 tách chưa chín (xanh/vàng), khối 2 tách hạt lỗi (nâu/đen) và hạt AI chưa chắc; hạt chín
+chạy tới cuối băng."""
 
 from pathlib import Path
 
@@ -9,9 +10,9 @@ DB_PATH = DATA_DIR / "coffee_sorter.sqlite3"
 NUM_LANES = 4
 COLORS = ("green", "yellow", "red", "brown", "black")
 COLOR_LABELS = dict(zip(COLORS, ("Xanh", "Vàng", "Đỏ", "Nâu", "Đen")))
-# Tên bốn nhóm (cột route) đã lưu: U rời băng ở khối 1; R, D và X rời băng ở khối 2 (khối 2 đánh hết).
-# Màn hình đếm R + D + X chung vào "Hạt chín" (gui.shown_counts); SQLite và CSV vẫn giữ riêng bốn nhóm.
-GROUP_LABELS = {"U": "Xanh/vàng", "R": "Đỏ", "D": "Nâu/đen", "X": "Chưa chắc"}
+# Tên bốn nhóm (cột route) đã lưu: U rời băng ở khối 1; D và X rời băng ở khối 2; R chạy tới cuối băng.
+# Màn hình đếm D + X chung vào "Lỗi + chưa chắc" (gui.shown_counts); SQLite và CSV vẫn giữ riêng bốn nhóm.
+GROUP_LABELS = {"U": "Xanh/vàng", "R": "Đỏ", "D": "Lỗi", "X": "Chưa chắc"}
 COLOR_BGR = {
     "green": (0, 200, 0),
     "yellow": (0, 220, 220),
@@ -19,7 +20,7 @@ COLOR_BGR = {
     "brown": (70, 110, 170),
     "black": (160, 160, 160),
 }
-# Classifier 3 nhóm (coffee-v3) chỉ cho ba nhóm theo thứ tự này: U = chưa chín, R = chín, D = khô. Nó không cho
+# Classifier 3 nhóm (coffee-v3) chỉ cho ba nhóm theo thứ tự này: U = chưa chín, R = chín, D = lỗi. Nó không cho
 # màu, nên mỗi nhóm được ghi vào ô của MỘT màu thuộc nhóm đó trong vectơ 5 màu mà phần còn lại của app dùng (ô
 # vàng và ô đen luôn bằng 0): điểm của từng nhóm giữ nguyên, và cột color đã lưu chỉ còn là tên thay cho nhóm.
 GROUPS = ("U", "R", "D")

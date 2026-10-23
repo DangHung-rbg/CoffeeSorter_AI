@@ -511,14 +511,14 @@ UNCONFIRMED = ("lệnh không có xác nhận đã đánh (khối bỏ phát, l�
 
 
 class SortingPlanScreenTests(unittest.TestCase):
-    """Chữ trên màn hình của máy hai ngả: khối 1 đánh xanh/vàng, khối 2 đánh TẤT CẢ hạt còn lại, gọi chung là "hạt
-    chín" (đỏ + nâu/đen + AI chưa chắc). Không còn cột hay dòng "Hạt loại" / "Chưa chắc"; dữ liệu đã lưu vẫn giữ bốn
-    nhóm U, R, D, X."""
+    """Chữ trên màn hình của máy ba ngả (kế hoạch 'D'): khối 1 đánh chưa chín (xanh/vàng), khối 2 đánh hạt lỗi
+    (nâu/đen) và hạt AI chưa chắc vào chung một thùng, hạt chín chạy tới cuối băng. Màn hình có ba cột "Chưa chín",
+    "Chín", "Lỗi + chưa chắc"; dữ liệu đã lưu vẫn giữ bốn nhóm U, R, D, X."""
 
     # Hạt của một phiên có đủ bốn nhóm: làn 1 = 2 U, 1 R, 1 D, 1 X; làn 2 = 3 R, 1 X; làn 3 = 1 U, 2 D, 2 X; làn 4 trống.
     LANES = {1: "UURDX", 2: "RRRX", 3: "DDXXU"}
-    LANE_DETAIL = ("Làn 1: xanh/vàng 2, hạt chín 3 | Làn 2: xanh/vàng 0, hạt chín 4 | "
-                   "Làn 3: xanh/vàng 1, hạt chín 4 | Làn 4: xanh/vàng 0, hạt chín 0")
+    LANE_DETAIL = ("Làn 1: chưa chín 2, chín 1, lỗi + chưa chắc 2 | Làn 2: chưa chín 0, chín 3, lỗi + chưa chắc 1 | "
+                   "Làn 3: chưa chín 1, chín 0, lỗi + chưa chắc 4 | Làn 4: chưa chín 0, chín 0, lỗi + chưa chắc 0")
 
     def _open(self, folder, db="t.sqlite3"):
         import os
@@ -551,15 +551,16 @@ class SortingPlanScreenTests(unittest.TestCase):
     def _row(table, r):
         return [table.item(r, c).text() for c in range(table.columnCount())]
 
-    def test_everything_that_is_not_green_is_counted_as_ripe(self):
+    def test_reject_and_uncertain_share_one_column_and_ripe_has_its_own(self):
         import gui
 
-        # Xanh/vàng | Hạt chín (= R + D + X) | Tổng
-        self.assertEqual(gui.shown_counts({"U": 1, "R": 2, "D": 3, "X": 4}), [1, 9, 10])
-        self.assertEqual(gui.shown_counts({"U": 5, "R": 0, "D": 0, "X": 0}), [5, 0, 5])
-        self.assertEqual(gui.shown_counts(dict.fromkeys("UDRX", 0)), [0, 0, 0])
+        # Chưa chín | Chín | Lỗi + chưa chắc (= D + X) | Tổng
+        self.assertEqual(gui.shown_counts({"U": 1, "R": 2, "D": 3, "X": 4}), [1, 2, 7, 10])
+        self.assertEqual(gui.shown_counts({"U": 5, "R": 0, "D": 0, "X": 0}), [5, 0, 0, 5])
+        self.assertEqual(gui.shown_counts({"U": 0, "R": 0, "D": 0, "X": 3}), [0, 0, 3, 3])
+        self.assertEqual(gui.shown_counts(dict.fromkeys("UDRX", 0)), [0, 0, 0, 0])
 
-    def test_live_table_and_summary_show_two_groups_and_no_reject_or_uncertain_column_or_line(self):
+    def test_live_table_and_summary_show_the_three_bins(self):
         from PyQt6.QtWidgets import QLabel
 
         with tempfile.TemporaryDirectory() as folder:
@@ -567,46 +568,51 @@ class SortingPlanScreenTests(unittest.TestCase):
             try:
                 window.session_id = self._fill(window.store)
                 window._update_stats()
-                # Hai thùng + tổng: khối 1 (xanh/vàng), khối 2 (hạt chín = mọi hạt còn lại của làn đó).
-                self.assertEqual(self._headers(window.stats_table), ["Xanh/vàng", "Hạt chín¹", "Tổng"])
+                # Ba thùng + tổng: khối 1 (chưa chín), cuối băng (chín), khối 2 (lỗi + chưa chắc).
+                self.assertEqual(self._headers(window.stats_table), ["Chưa chín", "Chín", "Lỗi + chưa chắc", "Tổng"])
                 self.assertEqual([self._row(window.stats_table, r) for r in range(4)],
-                                 [["2", "3", "5"], ["0", "4", "4"], ["1", "4", "5"], ["0", "0", "0"]])
-                # 14 hạt: 3 xanh/vàng, 11 hạt chín (4 đỏ + 3 nâu/đen + 4 chưa chắc). Chỉ ba dòng.
-                self.assertEqual(window.summary.text(), "Tổng: 14\nXanh/vàng: 3 (21.4%)\nHạt chín: 11 (78.6%)")
+                                 [["2", "1", "2", "5"], ["0", "3", "1", "4"], ["1", "0", "4", "5"], ["0", "0", "0", "0"]])
+                # 14 hạt: 3 chưa chín, 4 chín, 7 lỗi + chưa chắc (3 nâu/đen + 4 chưa chắc).
+                self.assertEqual(window.summary.text(),
+                                 "Tổng: 14\nChưa chín: 3 (21.4%)\nChín: 4 (28.6%)\nLỗi + chưa chắc: 7 (50.0%)")
                 texts = [label.text() for label in window.findChildren(QLabel)]
-                self.assertIn("KHỐI 1: XANH/VÀNG → KHỐI 2: HẠT CHÍN", texts)
-                self.assertEqual(window.plan_title.text(), "KHỐI 1: XANH/VÀNG → KHỐI 2: HẠT CHÍN")
+                self.assertIn("KHỐI 1: CHƯA CHÍN → KHỐI 2: LỖI + CHƯA CHẮC → CUỐI BĂNG: CHÍN", texts)
+                self.assertEqual(window.plan_title.text(), "KHỐI 1: CHƯA CHÍN → KHỐI 2: LỖI + CHƯA CHẮC → CUỐI BĂNG: CHÍN")
                 notes = [t for t in texts if t.startswith("Đếm theo AI tại vạch camera.")]
                 self.assertEqual(len(notes), 1)
-                # MỘT ghi chú ngắn: "hạt chín" là gì, và file CSV còn giữ gì.
-                self.assertIn("¹ Hạt chín = mọi hạt không phải xanh/vàng (đỏ, nâu/đen, AI chưa chắc); khối 2 đánh hết. "
-                              "File CSV vẫn ghi riêng 4 nhóm của AI.", notes[0])
+                # MỘT ghi chú ngắn: "lỗi", "chưa chắc" là gì, hạt chín đi đâu, và file CSV còn giữ gì.
+                self.assertIn("Lỗi = hạt nâu/đen; chưa chắc = AI chưa đủ chắc. Hạt chín không bị đánh, chạy tới cuối "
+                              "băng. File CSV vẫn ghi riêng 4 nhóm của AI.", notes[0])
                 # Lời cảnh báo bàn tay nằm ngay trên tab Giám sát (dòng riêng), không chỉ ở cuối tab Cấu hình.
-                self.assertIn("\nKHÔNG đưa tay vào băng khi phiên đang chạy: khối 2 đánh mọi thứ đi qua cảm biến của nó.",
-                              notes[0])
+                self.assertIn("\nKHÔNG đưa tay vào băng khi phiên đang chạy: vật đi qua cảm biến khối 2 mà không có lệnh "
+                              "của AI cũng bị đánh.", notes[0])
                 self.assertIs(window.plan_note.parentWidget(), window.plan_title.parentWidget())
                 self.assertEqual(notes[0], window.plan_note.text())
-                # Không màn hình nào còn cột / dòng hạt loại, chưa chắc, hay thùng ở cuối băng.
+                # Không màn hình nào còn chữ của kế hoạch 'T' (khối 2 đánh hết, "hạt chín" gộp mọi hạt không xanh)
+                # hay chữ "hạt loại" cũ.
                 shown = "\n".join(texts + self._headers(window.stats_table) + self._headers(window.history)
                                   + [window.hardware_box.title(), window.summary.text()])
-                for old in ("Hạt loại", "hạt loại", "HẠT LOẠI", "Chưa chắc", "CUỐI BĂNG", "KHỐI 2: HẠT LOẠI", "loại:"):
+                for old in ("Hạt chín¹", "Xanh/vàng", "XANH/VÀNG", "đánh hết", "MỌI thứ", "Hạt loại", "hạt loại",
+                            "HẠT LOẠI", "¹"):
                     self.assertNotIn(old, shown)
                 # Hộp cấu hình ESP32 chỉ có chân và thời gian: không nói kế hoạch.
                 self.assertEqual(window.hardware_box.title(), "ESP32: 4 làn × 2 khối")
                 tips = [t for t in texts if t.startswith("CHỜ tính từ lúc cảm biến")]
                 self.assertEqual(len(tips), 1)
-                self.assertIn("Khối 1 đánh hạt xanh/vàng. Khối 2 đánh MỌI thứ đi qua cảm biến của nó "
-                              "(hạt chín = mọi hạt không xanh/vàng), kể cả bàn tay", tips[0])
+                self.assertIn("Khối 1 đánh hạt chưa chín (xanh/vàng). Khối 2 đánh hạt lỗi (nâu/đen), hạt AI chưa chắc "
+                              "và mọi vật đi qua cảm biến của nó mà không có lệnh, kể cả bàn tay", tips[0])
+                self.assertIn("Hạt chín chạy tới cuối băng.", tips[0])
                 # Phiên chưa có hạt nào: bảng và dòng tổng không lỗi chia cho 0.
                 window.session_id = window.store.start_session("Trống", "PREVIEW", {})
                 window._update_stats()
-                self.assertEqual(window.summary.text(), "Tổng: 0\nXanh/vàng: 0 (0%)\nHạt chín: 0 (0%)")
-                self.assertEqual(self._row(window.stats_table, 0), ["0", "0", "0"])
+                self.assertEqual(window.summary.text(),
+                                 "Tổng: 0\nChưa chín: 0 (0%)\nChín: 0 (0%)\nLỗi + chưa chắc: 0 (0%)")
+                self.assertEqual(self._row(window.stats_table, 0), ["0", "0", "0", "0"])
             finally:
                 window.session_id = None
                 window.store.close()
 
-    def test_history_table_detail_and_note_use_the_same_two_groups(self):
+    def test_history_table_detail_and_note_use_the_same_three_bins(self):
         with tempfile.TemporaryDirectory() as folder:
             window = self._open(folder)
             try:
@@ -614,15 +620,17 @@ class SortingPlanScreenTests(unittest.TestCase):
                 window.store.end_session(sid, "STOPPED")
                 window.refresh_history()
                 self.assertEqual(self._headers(window.history),
-                                 ["ID", "Tên phiên", "Bắt đầu", "Chế độ", "Xanh/vàng", "Hạt chín¹", "Tổng", "Trạng thái"])
+                                 ["ID", "Tên phiên", "Bắt đầu", "Chế độ", "Chưa chín", "Chín", "Lỗi + chưa chắc", "Tổng",
+                                  "Trạng thái"])
                 row = self._row(window.history, 0)
-                self.assertEqual(row[:2] + row[3:], [str(sid), "Lô A", "Chạy máy", "3", "11", "14", "Đã dừng"])
+                self.assertEqual(row[:2] + row[3:], [str(sid), "Lô A", "Chạy máy", "3", "4", "7", "14", "Đã dừng"])
                 window.history.selectRow(0)
                 self.assertEqual(window.detail.text(), self.LANE_DETAIL)
-                # Một ghi chú ngắn trên màn hình nói "hạt chín" là gì và file CSV còn giữ gì.
+                # Một ghi chú ngắn trên màn hình nói ba cột là gì, ở thùng nào, và file CSV còn giữ gì.
                 note = window.history_note.text()
-                self.assertTrue(note.startswith("¹ Hạt chín = mọi hạt không phải xanh/vàng (đỏ, nâu/đen, AI chưa chắc)"))
-                self.assertIn("U = xanh/vàng, R = đỏ, D = nâu/đen, X = chưa chắc", note)
+                self.assertTrue(note.startswith("Chưa chín = xanh/vàng (khối 1); chín = đỏ (cuối băng); lỗi + chưa chắc "
+                                                "= nâu/đen và AI chưa chắc (khối 2)."))
+                self.assertIn("U = xanh/vàng, R = đỏ, D = nâu/đen (lỗi), X = chưa chắc", note)
                 for old in ("Hạt loại", "hạt loại", "Chưa chắc"):
                     self.assertNotIn(old, note + window.detail.text())
                 # Dữ liệu đã lưu và file CSV không đổi: vẫn bốn nhóm, cột như trước.
@@ -643,7 +651,7 @@ class SortingPlanScreenTests(unittest.TestCase):
     def test_sessions_stored_before_block2_hit_everything_still_open_with_sensible_numbers(self):
         import sqlite3
 
-        # Cơ sở dữ liệu do các bản app trước tạo ra (cùng lược đồ). Phiên 7: kế hoạch cũ 'D' - hạt nâu/đen và hạt chưa
+        # Cơ sở dữ liệu do các bản app trước tạo ra (cùng lược đồ). Phiên 7: kế hoạch 'D' - hạt nâu/đen và hạt chưa
         # chắc được khối 2 đánh (block2_ACT), hạt đỏ đi qua khối 2 (block2_PASS). Phiên 8: kế hoạch 'R' - khối 2 chỉ
         # đánh hạt đỏ, hạt nâu/đen và chưa chắc đi qua.
         with tempfile.TemporaryDirectory() as folder:
@@ -669,26 +677,31 @@ class SortingPlanScreenTests(unittest.TestCase):
             window = self._open(folder, "old.sqlite3")
             try:
                 self.assertEqual(window.history.rowCount(), 2)
-                # Phiên 7, 6 hạt: 1 xanh/vàng, 5 hạt chín (2 đỏ + 2 nâu/đen + 1 chưa chắc). Phiên 8, 5 hạt: 1 và 4.
+                # Phiên 7, 6 hạt: 1 chưa chín, 2 chín, 3 lỗi + chưa chắc (2 nâu/đen + 1 chưa chắc). Phiên 8, 5 hạt:
+                # 1, 2 và 2.
                 self.assertEqual(self._row(window.history, 0),
-                                 ["8", "Lô sáng nay", "2026-10-09T09:00:00.000+07:00", "Chạy máy", "1", "4", "5", "Đã dừng"])
+                                 ["8", "Lô sáng nay", "2026-10-09T09:00:00.000+07:00", "Chạy máy", "1", "2", "2", "5",
+                                  "Đã dừng"])
                 self.assertEqual(self._row(window.history, 1),
-                                 ["7", "Lô cũ", "2026-10-08T09:00:00.000+07:00", "Chạy máy", "1", "5", "6", "Đã dừng"])
-                # Chi tiết nói rõ phiên đó khối 2 CHƯA đánh hết: bao nhiêu hạt "chín" đã chạy tới cuối băng.
+                                 ["7", "Lô cũ", "2026-10-08T09:00:00.000+07:00", "Chạy máy", "1", "2", "3", "6",
+                                  "Đã dừng"])
+                # Chi tiết nói rõ khối 2 đã đánh gì: kế hoạch 'D' (hạt chín đi qua) hay 'R' (hạt lỗi đi qua).
                 window.history.selectRow(1)
                 self.assertEqual(window.detail.text(),
-                                 "Làn 1: xanh/vàng 1, hạt chín 2 | Làn 2: xanh/vàng 0, hạt chín 2 | "
-                                 "Làn 3: xanh/vàng 0, hạt chín 1 | Làn 4: xanh/vàng 0, hạt chín 0\n"
-                                 "Phiên này chạy KẾ HOẠCH CŨ: khối 2 đã đánh 2 hạt (nâu/đen, chưa chắc, xanh/vàng sót "
-                                 "ở khối 1); 2 hạt đỏ chạy tới cuối băng.")
+                                 "Làn 1: chưa chín 1, chín 1, lỗi + chưa chắc 1 | Làn 2: chưa chín 0, chín 1, lỗi + chưa "
+                                 "chắc 1 | Làn 3: chưa chín 0, chín 0, lỗi + chưa chắc 1 | Làn 4: chưa chín 0, chín 0, "
+                                 "lỗi + chưa chắc 0\n"
+                                 "Phiên này chạy kế hoạch D: khối 2 đã đánh 2 hạt (lỗi, chưa chắc, chưa chín sót ở "
+                                 "khối 1); 2 hạt chín chạy tới cuối băng.")
                 window.history.selectRow(0)
                 self.assertEqual(window.detail.text(),
-                                 "Làn 1: xanh/vàng 1, hạt chín 1 | Làn 2: xanh/vàng 0, hạt chín 2 | "
-                                 "Làn 3: xanh/vàng 0, hạt chín 1 | Làn 4: xanh/vàng 0, hạt chín 0\n"
-                                 "Phiên này chạy kế hoạch khối 2 CHỈ đánh hạt đỏ (2 hạt); "
-                                 "2 hạt nâu/đen và chưa chắc chạy tới cuối băng.")
-                # Ghi chú trên màn hình nói rõ số đếm là theo nhóm AI, và phiên cũ thì khác ở đâu.
-                self.assertIn("phiên chạy trước khi nạp firmware", window.history_note.text())
+                                 "Làn 1: chưa chín 1, chín 1, lỗi + chưa chắc 0 | Làn 2: chưa chín 0, chín 0, lỗi + chưa "
+                                 "chắc 2 | Làn 3: chưa chín 0, chín 1, lỗi + chưa chắc 0 | Làn 4: chưa chín 0, chín 0, "
+                                 "lỗi + chưa chắc 0\n"
+                                 "Phiên này chạy kế hoạch R: khối 2 CHỈ đánh hạt chín (2 hạt); "
+                                 "2 hạt lỗi và chưa chắc chạy tới cuối băng.")
+                # Ghi chú trên màn hình nói rõ số đếm là theo nhóm AI, và phiên chạy kế hoạch khác thì khác ở đâu.
+                self.assertIn("phiên chạy bằng firmware kế hoạch khác (T, R)", window.history_note.text())
                 # Mở lại không sửa gì trong dữ liệu cũ: nhóm và trạng thái lệnh còn nguyên.
                 stored = [tuple(r) for r in window.store.db.execute(
                     "SELECT seq,lane,color,route,delivery FROM items WHERE session_id=7 ORDER BY seq")]
@@ -744,13 +757,13 @@ class SortingPlanScreenTests(unittest.TestCase):
         with patch.object(video_thread, "LatestCamera", Camera), patch.object(video_thread, "CoffeeAI", FakeAI):
             worker.run()
         ready = [line for line in logged if line.startswith("AI sẵn sàng")]
-        self.assertEqual(ready, ["AI sẵn sàng: xanh/vàng → khối 1; mọi hạt còn lại (hạt chín) → khối 2."])
+        self.assertEqual(ready, ["AI sẵn sàng: chưa chín → khối 1; lỗi + chưa chắc → khối 2; chín → cuối băng."])
 
 
 class BoardPlanCheckTests(unittest.TestCase):
-    """Chữ trên màn hình viết theo kế hoạch 'T' (khối 2 đánh tất cả). Bo ESP32 có thể vẫn chạy kế hoạch khác (chưa nạp
-    lại firmware, SORT_PLAN = 'R' hoặc 'D', firmware 4 làn). App phải tự nhận ra và nói bằng chữ bo đó đang làm gì;
-    chỉ báo, không dừng phiên."""
+    """Chữ trên màn hình viết theo kế hoạch 'D' (khối 2 đánh hạt lỗi và chưa chắc, hạt chín chạy tới cuối băng). Bo
+    ESP32 có thể vẫn chạy kế hoạch khác (chưa nạp lại firmware, SORT_PLAN = 'T' hoặc 'R'). App phải tự nhận ra và nói
+    bằng chữ bo đó đang làm gì; chỉ báo, không dừng phiên."""
 
     _open = SortingPlanScreenTests._open
     _fill = SortingPlanScreenTests._fill
@@ -761,17 +774,19 @@ class BoardPlanCheckTests(unittest.TestCase):
     R_BOOT = "<INFO:3LAN:A:KHOI2_DANH_CHIN:go H de xem lenh thu tay>"
     R_ARM = "<INFO:3LAN:A:KHOI2_DANH_CHIN>"
     D_BOOT = "<INFO:3LAN:A:KHOI2_DANH_LOAI:go H de xem lenh thu tay>"
+    D_ARM = "<INFO:3LAN:A:KHOI2_DANH_LOAI>"
     NO_PLAN_BOOT = "<INFO:3LAN:A:go H de xem lenh thu tay>"       # firmware 3 làn trước 09/10/2026: không ghi kế hoạch
     TITLES = {
-        "R": "ESP32 CHẠY KẾ HOẠCH KHÁC:  KHỐI 2 CHỈ ĐÁNH HẠT ĐỎ  →  NÂU/ĐEN VÀ CHƯA CHẮC CHẠY TỚI CUỐI BĂNG",
-        "D": "ESP32 CHẠY KẾ HOẠCH CŨ:  KHỐI 2 ĐÁNH NÂU/ĐEN VÀ CHƯA CHẮC  →  HẠT ĐỎ CHẠY TỚI CUỐI BĂNG",
+        "T": "ESP32 CHẠY KẾ HOẠCH T:  KHỐI 2 ĐÁNH HẾT  →  HẠT CHÍN RƠI CHUNG THÙNG VỚI HẠT LỖI",
+        "R": "ESP32 CHẠY KẾ HOẠCH R:  KHỐI 2 CHỈ ĐÁNH HẠT CHÍN  →  LỖI VÀ CHƯA CHẮC CHẠY TỚI CUỐI BĂNG",
     }
-    WARNINGS = {"R": "CẢNH BÁO: ESP32 đang chạy KẾ HOẠCH KHÁC ", "D": "CẢNH BÁO: ESP32 đang chạy KẾ HOẠCH CŨ "}
+    WARNINGS = {"T": "CẢNH BÁO: ESP32 đang chạy KẾ HOẠCH T ", "R": "CẢNH BÁO: ESP32 đang chạy KẾ HOẠCH R "}
     NOTES = {
-        "R": "ESP32 ĐANG CHẠY KẾ HOẠCH KHÁC: khối 2 chỉ đánh hạt đỏ; hạt nâu/đen và hạt AI chưa chắc chạy tới cuối băng.",
-        "D": "ESP32 ĐANG CHẠY KẾ HOẠCH CŨ: khối 2 đánh hạt nâu/đen và hạt AI chưa chắc, KHÔNG đánh hạt đỏ; "
-             "hạt đỏ chạy tới cuối băng.",
+        "T": "ESP32 ĐANG CHẠY KẾ HOẠCH T: khối 2 đánh mọi hạt tới cảm biến của nó, kể cả hạt chín; cuối băng không có "
+             "hạt nào.",
+        "R": "ESP32 ĐANG CHẠY KẾ HOẠCH R: khối 2 chỉ đánh hạt chín; hạt lỗi và hạt AI chưa chắc chạy tới cuối băng.",
     }
+    CONFIRMED = "ESP32 chạy kế hoạch D: KHỐI 2 ĐÁNH LỖI + CHƯA CHẮC, khớp với màn hình ({why})."
     # Dòng app ghi MỘT lần khi bo không in <INFO:3LAN:...> ngay sau <ARMED:...> (firmware cũ không reset, firmware 4 làn).
     UNNAMED = "CHÚ Ý: ESP32 không tự báo kế hoạch (không có dòng <INFO:3LAN:...> ngay sau <ARMED:...>)"
 
@@ -808,7 +823,7 @@ class BoardPlanCheckTests(unittest.TestCase):
         import gui
 
         # Kế hoạch 'T': khối 2 hẹn phát (WAIT / ACT / SKIP) cho mọi lệnh và không bao giờ PASS. Vậy chỉ dòng PASS của
-        # khối 2 mới nói được bo chạy kế hoạch khác: hạt đỏ đi qua = kế hoạch cũ; hạt nâu/đen, chưa chắc đi qua = 'R'.
+        # khối 2 mới nói được bo chạy kế hoạch nào: hạt đỏ đi qua = 'D' (màn hình); hạt nâu/đen, chưa chắc đi qua = 'R'.
         expected = {
             ("R", "PASS"): "D", ("D", "PASS"): "R", ("X", "PASS"): "R", ("U", "PASS"): None,
             ("R", "WAIT"): None, ("R", "ACT"): None, ("R", "SKIP"): None,
@@ -826,8 +841,8 @@ class BoardPlanCheckTests(unittest.TestCase):
     def test_board_on_another_plan_turns_title_and_footnote_into_a_warning_without_stopping(self):
         import gui
 
-        # (dòng của bo, kế hoạch): firmware không ghi kế hoạch, SORT_PLAN = 'D', SORT_PLAN = 'R' (lúc khởi động / sau ARM)
-        for line, plan in ((self.NO_PLAN_BOOT, "D"), (self.D_BOOT, "D"), (self.R_BOOT, "R"), (self.R_ARM, "R")):
+        # (dòng của bo, kế hoạch): SORT_PLAN = 'T', SORT_PLAN = 'R' (lúc khởi động / sau ARM)
+        for line, plan in ((self.T_BOOT, "T"), (self.T_ARM, "T"), (self.R_BOOT, "R"), (self.R_ARM, "R")):
             with self.subTest(line=line), tempfile.TemporaryDirectory() as folder:
                 window = self._open(folder)
                 try:
@@ -842,8 +857,7 @@ class BoardPlanCheckTests(unittest.TestCase):
                     self.assertIn("background:#bb3333", window.plan_title.styleSheet())
                     note = window.plan_note.text()
                     self.assertIn(self.NOTES[plan], note)
-                    self.assertNotIn("khối 2 đánh hết", note)
-                    self.assertNotIn("khối 2 đánh mọi thứ", note)   # câu của kế hoạch 'T' không đúng với bo này
+                    self.assertNotIn("Hạt chín không bị đánh", note)   # câu của kế hoạch 'D' không đúng với bo này
                     self.assertTrue(note.startswith("Đếm theo AI tại vạch camera."))
                     self.assertIn("Làm trống băng trước khi chạy lại", note)
                     log = self._log(window)
@@ -851,15 +865,11 @@ class BoardPlanCheckTests(unittest.TestCase):
                     self.assertEqual(log[1], line)
                     self.assertTrue(log[2].startswith(self.WARNINGS[plan] + "(ESP32 tự báo)"), log[2])
                     self.assertIn("chạy tới cuối băng", log[2])
-                    self.assertIn("nạp firmware 3 làn mới (SORT_PLAN = 'T')", log[2])
-                    if plan == "D":
-                        # Bo kế hoạch cũ còn đánh hạt không có lệnh AI và hạt xanh sót ở khối 1: không viết "chỉ đánh".
-                        # Điều chắc chắn và quan trọng: nó KHÔNG đánh hạt đỏ.
-                        for shown in (window.plan_title.text(), note, log[2]):
-                            self.assertNotIn("CHỈ", shown)
-                            self.assertNotIn("chỉ đánh", shown)
-                        self.assertIn("KHÔNG đánh hạt đỏ", note)
-                        self.assertIn("KHÔNG đánh hạt đỏ; hạt đỏ chạy tới cuối băng", log[2])
+                    self.assertIn("nạp firmware 3 làn mới (SORT_PLAN = 'D')", log[2])
+                    if plan == "T":
+                        # Điều quan trọng với bo kế hoạch 'T': hạt chín KHÔNG tới cuối băng mà rơi vào thùng khối 2.
+                        self.assertIn("kể cả hạt chín", note)
+                        self.assertIn("hạt chín rơi chung thùng với hạt lỗi", log[2])
                     window.on_response(line)
                     window.on_delivery(self._seq(window, "D"), "block2_ACT")
                     window.on_delivery(self._seq(window, "R"), "block2_PASS")
@@ -879,31 +889,30 @@ class BoardPlanCheckTests(unittest.TestCase):
                     window.session_id = None
                     window.store.close()
 
-    def test_board_on_plan_t_is_confirmed_once_and_the_screen_stays_as_it_is(self):
+    def test_board_on_plan_d_is_confirmed_once_and_the_screen_stays_as_it_is(self):
         import gui
 
         with tempfile.TemporaryDirectory() as folder:
             window = self._open(folder)
             try:
                 self._session(window)
-                window.on_response(self.T_BOOT)
+                window.on_response(self.D_BOOT)
                 window.on_response("<ARMED:77>")
-                window.on_response(self.T_ARM)   # in lại sau ARM: không báo lần hai
-                warning = "<INFO:CANH_BAO:CHUA_DAT_MIN_MAX:khoi 1 co the danh nham hat khong xanh hoac bo sot hat xanh>"
+                window.on_response(self.D_ARM)   # in lại sau ARM: không báo lần hai
+                warning = "<INFO:CANH_BAO:CHUA_DAT_MIN_MAX:hat loai co the lot vao thung hat chin o cuoi bang>"
                 window.on_response(warning)
-                # Khối 2 đánh mọi nhóm: không phản hồi nào làm màn hình đổi ý.
-                for route, status in (("R", "block2_WAIT"), ("D", "block2_ACT"), ("X", "block2_SKIP"), ("U", "block2_ACT")):
+                # Phản hồi của kế hoạch 'D': hạt đỏ đi qua khối 2, hạt lỗi / chưa chắc / xanh sót bị đánh. Không phản hồi
+                # nào làm màn hình đổi ý.
+                for route, status in (("R", "block2_PASS"), ("D", "block2_ACT"), ("X", "block2_SKIP"), ("U", "block2_ACT")):
                     window.on_delivery(self._seq(window, route), status)
                 log = self._log(window)
                 self.assertEqual(log, [
-                    self.T_BOOT,
-                    "ESP32 chạy kế hoạch KHỐI 2 ĐÁNH TẤT CẢ, khớp với màn hình (ESP32 tự báo).",
-                    "<ARMED:77>", self.T_ARM, warning])
-                self.assertEqual(window.plan_title.text(), "KHỐI 1: XANH/VÀNG → KHỐI 2: HẠT CHÍN")
+                    self.D_BOOT, self.CONFIRMED.format(why="ESP32 tự báo"), "<ARMED:77>", self.D_ARM, warning])
+                self.assertEqual(window.plan_title.text(), "KHỐI 1: CHƯA CHÍN → KHỐI 2: LỖI + CHƯA CHẮC → CUỐI BĂNG: CHÍN")
                 self.assertEqual(window.plan_title.text(), gui.PLAN_TITLE)
                 self.assertNotIn("background", window.plan_title.styleSheet())
-                self.assertIn("khối 2 đánh hết. File CSV vẫn ghi riêng 4 nhóm của AI.", window.plan_note.text())
-                self.assertEqual(window.board_plan, "T")
+                self.assertIn("chạy tới cuối băng. File CSV vẫn ghi riêng 4 nhóm của AI.", window.plan_note.text())
+                self.assertEqual(window.board_plan, "D")
             finally:
                 window.session_id = None
                 window.store.close()
@@ -912,7 +921,8 @@ class BoardPlanCheckTests(unittest.TestCase):
         import gui
 
         # Bo không reset khi mở cổng, hoặc firmware 4 làn: không có dòng INFO nào. (nhóm, phản hồi khối 2) -> kế hoạch;
-        # None = phản hồi đó đúng với 'T' (khối 2 đánh hạt đó), màn hình giữ nguyên và không ghi gì.
+        # None = phản hồi đó không nói được kế hoạch (khối 2 hẹn phát), màn hình giữ nguyên và không ghi gì. 'D' = khớp
+        # màn hình: một dòng xác nhận, tiêu đề giữ nguyên.
         cases = [("R", "block2_PASS", "D"), ("D", "block2_PASS", "R"), ("X", "block2_PASS", "R"),
                  ("D", "block2_WAIT", None), ("X", "block2_ACT", None), ("U", "block2_SKIP", None),
                  ("R", "block2_WAIT", None), ("R", "block2_ACT", None)]
@@ -930,8 +940,9 @@ class BoardPlanCheckTests(unittest.TestCase):
                     window.on_delivery(seq, status)
                     self.assertEqual(window.board_plan, plan)
                     log = self._log(window)
-                    if plan is None:
-                        self.assertEqual(log, [])
+                    why = f"khối 2 trả lời {status[7:]} cho lệnh nhóm {route}"
+                    if plan in (None, "D"):
+                        self.assertEqual(log, [] if plan is None else [self.CONFIRMED.format(why=why)])
                         self.assertEqual(window.plan_title.text(), gui.PLAN_TITLE)
                         self.assertEqual(window.plan_title.styleSheet(), gui.PLAN_TITLE_STYLE)
                     else:
@@ -970,8 +981,8 @@ class BoardPlanCheckTests(unittest.TestCase):
                 self.assertEqual(len(log), 3)
                 self.assertEqual(log[2], gui.PLAN_UNNAMED_LOG)
                 self.assertTrue(log[2].startswith(self.UNNAMED), log[2])
-                self.assertIn("KHÔNG mang firmware 3 làn “khối 2 đánh hết”", log[2])
-                self.assertIn("nạp firmware 3 làn mới (SORT_PLAN = 'T')", log[2])
+                self.assertIn("bo này mang firmware cũ hơn bản 09/10/2026", log[2])
+                self.assertIn("nạp firmware 3 làn mới (SORT_PLAN = 'D')", log[2])
                 # Một lần mỗi phiên, kể cả khi ARMED tới lần nữa (app gửi lại ARM) và các dòng khác theo sau.
                 for line in ("<ACK_ITEM:77:1>", "<ARMED:77>", "<PONG>", "<EVENT:77:1:1:PASS>", "<NOTE:NOITEM:2:1:1>"):
                     window.on_response(line)
@@ -983,10 +994,10 @@ class BoardPlanCheckTests(unittest.TestCase):
                 self.assertFalse(window.stopping)
                 self.assertEqual(window.session_id, sid)
                 self.assertFalse(any(l.startswith("LỖI") for l in self._log(window)))
-                # Hạt đỏ đầu tiên đi qua khối 2 vẫn đổi tiêu đề sang cảnh báo đỏ như trước.
+                # Hạt đỏ đầu tiên đi qua khối 2 cho biết bo chạy kế hoạch 'D': khớp màn hình, tiêu đề giữ nguyên.
                 window.on_delivery(self._seq(window, "R"), "block2_PASS")
                 self.assertEqual(window.board_plan, "D")
-                self.assertEqual(window.plan_title.text(), self.TITLES["D"])
+                self.assertEqual(window.plan_title.text(), gui.PLAN_TITLE)
             finally:
                 window.session_id = None
                 window.store.close()
@@ -1066,7 +1077,7 @@ class BoardPlanCheckTests(unittest.TestCase):
                 self.assertIsNone(window.plan_line)      # phiên mới lại chờ dòng <INFO:3LAN:...> sau ARMED
                 self.assertEqual(window.plan_title.text(), gui.PLAN_TITLE)
                 self.assertEqual(window.plan_title.styleSheet(), gui.PLAN_TITLE_STYLE)
-                self.assertIn("khối 2 đánh hết. File CSV vẫn ghi riêng 4 nhóm của AI.", window.plan_note.text())
+                self.assertIn("chạy tới cuối băng. File CSV vẫn ghi riêng 4 nhóm của AI.", window.plan_note.text())
                 window._stop("STOPPED")
                 window._finish_stop()
                 self.assertIsNone(window.session_id)
@@ -1080,30 +1091,34 @@ class BoardPlanCheckTests(unittest.TestCase):
 
         self.assertEqual(gui.session_plan_text([]), "")
         self.assertEqual(gui.session_plan_text([("R", "preview", 5), ("D", "unconfirmed", 2), ("U", "block1_ACT", 3)]), "")
-        # Khối 2 đánh hết (kế hoạch 'T'): mọi nhóm đều có phát ở khối 2, không nhóm nào đi qua.
+        # Khối 2 đánh hết (kế hoạch 'T'): mọi nhóm đều có phát ở khối 2, kể cả hạt chín; không nhóm nào đi qua.
+        t_plan = "Phiên này chạy kế hoạch T: khối 2 đã đánh {} hạt, kể cả {} hạt chín; không hạt nào được cho đi qua khối 2."
         self.assertEqual(gui.session_plan_text([("R", "block2_ACT", 6), ("D", "block2_ACT", 7), ("X", "block2_ACT", 9),
                                                 ("U", "block2_ACT", 1), ("U", "block1_ACT", 5)]),
-                         "Khối 2 đã đánh 23 hạt; không hạt nào được cho đi qua khối 2.")
+                         t_plan.format(23, 6))
+        # Khối 2 chỉ đánh hạt lỗi / chưa chắc và chưa có hạt chín nào tới đó: không nói được kế hoạch nào.
+        self.assertEqual(gui.session_plan_text([("D", "block2_ACT", 3), ("X", "block2_ACT", 2), ("U", "block1_ACT", 5)]),
+                         "Khối 2 đã đánh 5 hạt; không hạt nào được cho đi qua khối 2.")
         # "Không hạt nào được cho đi qua" không có nghĩa là không hạt nào tới cuối băng: lệnh không có xác nhận đã
         # đánh (khối 2 bỏ phát vì solenoid bận, lệnh hết hạn, phiên dừng giữa chừng) được đếm riêng, mọi nhóm.
         self.assertEqual(gui.session_plan_text([("R", "block2_ACT", 6), ("D", "block2_ACT", 7), ("X", "block2_ACT", 9),
                                                 ("U", "block2_ACT", 1), ("R", "unconfirmed", 2), ("U", "unconfirmed", 1),
                                                 ("U", "block1_ACT", 5)]),
-                         "Khối 2 đã đánh 23 hạt; không hạt nào được cho đi qua khối 2. 3 " + UNCONFIRMED)
+                         t_plan.format(23, 6) + " 3 " + UNCONFIRMED)
         # Trạng thái của phiên CÒN ĐANG CHẠY (chưa thành "unconfirmed") không được đếm là thiếu xác nhận.
         self.assertEqual(gui.session_plan_text([("R", "block2_ACT", 6), ("R", "block2_WAIT", 1), ("D", "pending", 1),
                                                 ("X", "block2_SKIP", 1), ("R", "preview", 4)]),
-                         "Khối 2 đã đánh 6 hạt; không hạt nào được cho đi qua khối 2.")
+                         t_plan.format(6, 6))
         # Kế hoạch 'R' (firmware sáng 09/10/2026): chỉ hạt đỏ bị đánh.
         self.assertEqual(gui.session_plan_text([("R", "block2_ACT", 6), ("R", "unconfirmed", 1), ("D", "block2_PASS", 7),
                                                 ("X", "block2_PASS", 9), ("U", "block1_ACT", 5)]),
-                         "Phiên này chạy kế hoạch khối 2 CHỈ đánh hạt đỏ (6 hạt); "
-                         "16 hạt nâu/đen và chưa chắc chạy tới cuối băng.")
-        # Kế hoạch cũ 'D': hạt nâu/đen và chưa chắc bị đánh, hạt đỏ đi qua.
+                         "Phiên này chạy kế hoạch R: khối 2 CHỈ đánh hạt chín (6 hạt); "
+                         "16 hạt lỗi và chưa chắc chạy tới cuối băng.")
+        # Kế hoạch 'D' (màn hình): hạt nâu/đen và chưa chắc bị đánh, hạt đỏ đi qua.
         self.assertEqual(gui.session_plan_text([("D", "block2_ACT", 7), ("X", "block2_ACT", 9), ("U", "block2_ACT", 1),
                                                 ("R", "block2_PASS", 7), ("U", "block1_ACT", 5)]),
-                         "Phiên này chạy KẾ HOẠCH CŨ: khối 2 đã đánh 17 hạt (nâu/đen, chưa chắc, xanh/vàng sót ở khối 1); "
-                         "7 hạt đỏ chạy tới cuối băng.")
+                         "Phiên này chạy kế hoạch D: khối 2 đã đánh 17 hạt (lỗi, chưa chắc, chưa chín sót ở khối 1); "
+                         "7 hạt chín chạy tới cuối băng.")
         # Dữ liệu mâu thuẫn (không thể có với một firmware): không khẳng định gì.
         self.assertEqual(gui.session_plan_text([("R", "block2_PASS", 1), ("D", "block2_PASS", 1)]), "")
         with tempfile.TemporaryDirectory() as folder:
@@ -1132,20 +1147,20 @@ class BoardPlanCheckTests(unittest.TestCase):
                 window.refresh_history()
                 lanes = self.LANE_DETAIL
                 expected = {
-                    "Đánh hết": lanes + "\nKhối 2 đã đánh 11 hạt; không hạt nào được cho đi qua khối 2.",
-                    "Chỉ hạt đỏ": lanes + "\nPhiên này chạy kế hoạch khối 2 CHỈ đánh hạt đỏ (4 hạt); "
-                                          "7 hạt nâu/đen và chưa chắc chạy tới cuối băng.",
-                    "Kế hoạch cũ": lanes + "\nPhiên này chạy KẾ HOẠCH CŨ: khối 2 đã đánh 7 hạt (nâu/đen, chưa chắc, "
-                                           "xanh/vàng sót ở khối 1); 4 hạt đỏ chạy tới cuối băng.",
+                    "Đánh hết": lanes + "\n" + t_plan.format(11, 4),
+                    "Chỉ hạt đỏ": lanes + "\nPhiên này chạy kế hoạch R: khối 2 CHỈ đánh hạt chín (4 hạt); "
+                                          "7 hạt lỗi và chưa chắc chạy tới cuối băng.",
+                    "Kế hoạch cũ": lanes + "\nPhiên này chạy kế hoạch D: khối 2 đã đánh 7 hạt (lỗi, chưa chắc, "
+                                           "chưa chín sót ở khối 1); 4 hạt chín chạy tới cuối băng.",
                     "Xem AI": lanes,
-                    "Đánh hết, sót 3": lanes + "\nKhối 2 đã đánh 9 hạt; không hạt nào được cho đi qua khối 2. 3 " + UNCONFIRMED,
+                    "Đánh hết, sót 3": lanes + "\n" + t_plan.format(9, 3) + " 3 " + UNCONFIRMED,
                 }
                 self.assertEqual(window.history.rowCount(), 5)
                 for r in range(window.history.rowCount()):
                     window.history.selectRow(r)
                     self.assertEqual(window.detail.text(), expected[window.history.item(r, 1).text()])
                     # Bốn phiên cùng hạt: cùng số trên bảng, dù khối 2 đã làm khác nhau.
-                    self.assertEqual([window.history.item(r, c).text() for c in (4, 5, 6)], ["3", "11", "14"])
+                    self.assertEqual([window.history.item(r, c).text() for c in (4, 5, 6, 7)], ["3", "4", "7", "14"])
             finally:
                 window.store.close()
 

@@ -13,7 +13,7 @@
 //   Thoi gian Cho / Danh / Nghi cua tung solenoid do app gui xuong moi lan bam BAT DAU.
 //
 // KE HOACH PHAN LOAI: hang so SORT_PLAN o muc 2 ben duoi. Doi ke hoach = doi MOT ky tu, nap lai.
-//   SORT_PLAN = 'T' (MAC DINH, may HAI NGA: "khoi 2 danh het"):
+//   SORT_PLAN = 'T' (may HAI NGA: "khoi 2 danh het", dung tu 09/10 toi 23/10/2026):
 //       KHOI 1 danh hat XANH (U).   KHOI 2 danh TAT CA nhung gi con lai.   CUOI BANG = khong co gi.
 //       Hat nao                                    Roi o dau
 //       U  xanh / chua chin                        khoi 1
@@ -43,7 +43,7 @@
 //       lenh het han (hat khong toi cam bien)      khong danh gi
 //     Khoi 2 CHI danh khi AI da gui lenh R cho hat do. Khong co lenh R = khong danh.
 //     Dat thung: khoi 1 = thung hat XANH, khoi 2 = thung hat CHIN, cuoi bang = thung hat LOAI.
-//   SORT_PLAN = 'D' (ke hoach CU):
+//   SORT_PLAN = 'D' (MAC DINH tu 23/10/2026: hat LOI + chua chac chung khoi 2):
 //       KHOI 1 danh hat XANH (U).   KHOI 2 danh hat LOAI (D) va CHUA CHAC (X).   CUOI BANG = hat chin.
 //       U -> khoi 1;   D, X -> khoi 2;   R -> cuoi bang (khong bao gio bi danh);
 //       hat AI khong gui lenh va U ma khoi 1 bo phat -> khoi 2 danh (de khong lan vao hat chin);
@@ -60,7 +60,7 @@
 //   Ke hoach dang chay duoc in ra o: dong <INFO:3LAN:...> luc khoi dong, dong <INFO:3LAN:...> ngay
 //   sau MOI lan app ARM (dau moi phien, ke ca khi bo khong reset), va lenh S.
 //   Ten ke hoach trong cac dong do: 'T' = KHOI2_DANH_TAT_CA, 'R' = KHOI2_DANH_CHIN, 'D' = KHOI2_DANH_LOAI.
-//   App doc dong do: neu bo KHONG chay ke hoach 'T' thi tieu de trong app doi thanh canh bao mau do.
+//   App doc dong do: neu bo KHONG chay ke hoach 'D' thi tieu de trong app doi thanh canh bao mau do.
 //
 // NOI DAY (lay nguyen tu Test_6_CamBien_6_Solenoid.ino, da chay tren may that)
 //   Kenh   Vi tri          OUT cam bien    S/IN MOSFET    Hang trong bang cua app
@@ -106,8 +106,8 @@
 // CAC HANG SO BAN CO THE MUON DOI (muc 1, 2, 3, 4 ngay ben duoi; sua roi nap lai)
 //   SENSOR_PIN / MOSFET_PIN      chan cua 6 kenh
 //   SENSOR_ACTIVE / MOSFET_ON    cuc tinh cam bien / module MOSFET
-//   SORT_PLAN                    'T' = khoi 2 danh TAT CA (mac dinh); 'R' = khoi 2 chi danh hat CHIN;
-//                                'D' = ke hoach cu, khoi 2 danh hat LOAI
+//   SORT_PLAN                    'D' = khoi 2 danh hat LOI + chua chac (mac dinh); 'R' = khoi 2 chi danh hat CHIN;
+//                                'T' = khoi 2 danh TAT CA
 //   MISMATCH_POLICY              'A' = hat khong khop lenh AI thi chay tiep; 'B' = dung may
 //   SENSOR_SILENT_LIMIT          (A) bay nhieu lenh lien tiep het han o mot cam bien -> loi (0 = tat)
 //   SENSOR_STUCK_MS              cam bien bi che lien tuc lau hon the khi dang chay -> loi (0 = tat)
@@ -148,17 +148,17 @@ const uint8_t MOSFET_ON = HIGH;
 const uint8_t MOSFET_OFF = LOW;
 
 // ====== 2. KE HOACH PHAN LOAI: KHOI 2 DANH HAT GI (bang day du o dau file) ======
-// 'T' (mac dinh, may HAI NGA): khoi 1 danh hat XANH (U); khoi 2 danh TAT CA nhung gi di qua cam bien
+// 'T' (may HAI NGA): khoi 1 danh hat XANH (U); khoi 2 danh TAT CA nhung gi di qua cam bien
 //       cua no: hat chin, hat kho, hat chua chac, hat AI khong gui lenh, hat xanh lot qua khoi 1.
 //       Khong co gi duoc phep chay toi cuoi bang. BAN TAY di qua cam bien khoi 2 cung bi danh.
 // 'R': khoi 1 danh hat XANH (U); khoi 2 danh hat CHIN (R).
 //       Hat loai (D), hat chua chac (X) va hat AI khong gui lenh KHONG bi danh: chay toi cuoi bang.
 //       Khoi 2 chi danh khi AI da gui lenh R cho hat do.
-// 'D' (ke hoach CU): khoi 1 danh hat XANH (U); khoi 2 danh hat LOAI (D) va hat chua chac (X).
+// 'D' (MAC DINH): khoi 1 danh hat XANH (U); khoi 2 danh hat LOI (D) va hat chua chac (X).
 //       Hat chin (R) khong bao gio bi danh: chay toi cuoi bang.
 // Doi ke hoach thi phai DOI CHO THUNG HUNG o khoi 2 va o cuoi bang. App tren laptop gui lenh
-// giong het nhau cho ca ba ke hoach; chu tren man hinh app viet theo ke hoach 'T'.
-const char SORT_PLAN = 'T';
+// giong het nhau cho ca ba ke hoach; chu tren man hinh app viet theo ke hoach 'D'.
+const char SORT_PLAN = 'D';
 
 // ====== 3. CHINH SACH KHI HAT VA LENH AI KHONG KHOP ======
 // 'A' (mac dinh): may CHAY TIEP. Hat toi cam bien ma AI khong gui lenh (AI sot 1-5 hat / 100):

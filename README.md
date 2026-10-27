@@ -596,10 +596,11 @@ Kiểm tra (không cần mạng, không cần key): `python -m unittest discover
 
 ### Trong app với camera thật (pha 3a)
 
-Mở bằng `CHAY_APP_DECISIONS.bat` trong worktree: script hỏi key (không hiện chữ, chỉ nằm trong tiến trình), chép
-`settings.json` của máy sang `data\settings.json` của worktree rồi mở app từ worktree. Phiên được ghi vào cơ sở dữ liệu
-của worktree; thư mục máy `D:\Project\CoffeeSorter_AI` không bị sửa. Khi app đóng, script quét kết quả, cơ sở dữ liệu
-và cài đặt: không được có key.
+Từ 27/10/2026 `CHAY_APP_DECISIONS.bat` là cách mở app chính. Script hỏi key (không hiện chữ, chỉ nằm trong tiến
+trình) rồi mở app ngay trong thư mục này, với `data\settings.json` và cơ sở dữ liệu của app như `CHAY_APP.bat`. Bỏ
+trống key thì app chạy y như `CHAY_APP.bat` (shadow báo TẮT). Khi app đóng, script quét kết quả, cơ sở dữ liệu và cài
+đặt: không được có key. (Trước ngày đó app này chạy từ worktree `wt-decisions-shadow`, với cơ sở dữ liệu riêng; các
+phiên thử shadow 22/10/2026 nằm ở đó.)
 
 Shadow chỉ bật cho một phiên khi đủ cả:
 - ô **"Gửi crop tới OpenAI (shadow)"** được chọn. Ô này bỏ chọn mỗi lần mở app, khóa lại khi phiên chạy, và không bao giờ

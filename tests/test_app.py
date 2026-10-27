@@ -565,7 +565,10 @@ class ThreeLaneTests(unittest.TestCase):
                                       "Khối 2 · làn 1", "Khối 2 · làn 2", "Khối 2 · làn 3"])
                     self.assertEqual([cells[0].value() for cells in window.timing_inputs], [10, 11, 12, 14, 15, 16])
                     self.assertEqual(window.hardware_box.title(), "ESP32: 3 làn × 2 khối")
-                    self.assertEqual(window.stats_table.rowCount(), 3)
+                    # 3 làn + hàng tổng ở chỗ của làn 4 cũ.
+                    self.assertEqual([window.stats_table.verticalHeaderItem(r).text() for r in range(4)],
+                                     ["Làn 1", "Làn 2", "Làn 3", "Tổng"])
+                    self.assertEqual(window.stats_table.rowCount(), 4)
                 finally:
                     window.store.close()
 
@@ -647,6 +650,9 @@ class SortingPlanScreenTests(unittest.TestCase):
                 self.assertEqual(self._headers(window.stats_table), ["Chưa chín", "Chín", "Lỗi + chưa chắc", "Tổng"])
                 self.assertEqual([self._row(window.stats_table, r) for r in range(3)],
                                  [["2", "1", "2", "5"], ["0", "3", "1", "4"], ["1", "0", "4", "5"]])
+                # Hàng tổng: cộng từng cột của ba làn, in đậm.
+                self.assertEqual(self._row(window.stats_table, 3), ["3", "4", "7", "14"])
+                self.assertTrue(window.stats_table.item(3, 0).font().bold())
                 # 14 hạt: 3 chưa chín, 4 chín, 7 lỗi + chưa chắc (3 nâu/đen + 4 chưa chắc).
                 self.assertEqual(window.summary.text(),
                                  "Tổng: 14\nChưa chín: 3 (21.4%)\nChín: 4 (28.6%)\nLỗi + chưa chắc: 7 (50.0%)")
@@ -683,6 +689,7 @@ class SortingPlanScreenTests(unittest.TestCase):
                 self.assertEqual(window.summary.text(),
                                  "Tổng: 0\nChưa chín: 0 (0%)\nChín: 0 (0%)\nLỗi + chưa chắc: 0 (0%)")
                 self.assertEqual(self._row(window.stats_table, 0), ["0", "0", "0", "0"])
+                self.assertEqual(self._row(window.stats_table, 3), ["0", "0", "0", "0"])
             finally:
                 window.session_id = None
                 window.store.close()

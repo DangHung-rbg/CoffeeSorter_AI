@@ -402,9 +402,10 @@ class MainWindow(QMainWindow):
         self.summary.setWordWrap(True)
         self.summary.setStyleSheet("font-size:17px;font-weight:bold;padding:10px;")
         right.addWidget(self.summary)
-        # Máy ba ngả: cột = ba thùng (khối 1, cuối băng, khối 2) và tổng (xem shown_counts).
-        self.stats_table = self._table(["Chưa chín", "Chín", "Lỗi + chưa chắc", "Tổng"], config.NUM_LANES)
-        self.stats_table.setVerticalHeaderLabels([f"Làn {i}" for i in range(1, config.NUM_LANES + 1)])
+        # Máy ba ngả: cột = ba thùng (khối 1, cuối băng, khối 2) và tổng (xem shown_counts). Hàng cuối (chỗ của làn 4
+        # cũ) cộng cả phiên: tổng chưa chín, tổng chín, tổng lỗi + chưa chắc.
+        self.stats_table = self._table(["Chưa chín", "Chín", "Lỗi + chưa chắc", "Tổng"], config.NUM_LANES + 1)
+        self.stats_table.setVerticalHeaderLabels([f"Làn {i}" for i in range(1, config.NUM_LANES + 1)] + ["Tổng"])
         self.stats_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.ResizeToContents
         )
@@ -986,6 +987,12 @@ class MainWindow(QMainWindow):
             for c, value in enumerate(shown_counts(row)):
                 self.stats_table.setItem(lane - 1, c, QTableWidgetItem(str(value)))
         unripe, ripe, rejected, total = shown_counts(totals)
+        for c, value in enumerate((unripe, ripe, rejected, total)):
+            item = QTableWidgetItem(str(value))
+            font = item.font()
+            font.setBold(True)
+            item.setFont(font)
+            self.stats_table.setItem(config.NUM_LANES, c, item)
         pct = lambda n: f"{n/total:.1%}" if total else "0%"
         self.summary.setText(
             f"Tổng: {total}\nChưa chín: {unripe} ({pct(unripe)})\nChín: {ripe} ({pct(ripe)})\n"

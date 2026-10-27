@@ -1,0 +1,13 @@
+{
+  "enabled": true,
+  "client": "fake",
+  "network": {
+    "allow_network": false,
+    "approval_file": "",
+    "approval_sha256": ""
+  },
+  "decision_schema_file": "decisions_shadow/schema/coffee_decisions_v1.json",
+  "budget": {"max_requests_per_run": 200, "max_requests_per_day": 1000, "max_estimated_usd_per_day": 1.0},
+  "stability": {"min_frames": 2},
+  "crop": {"min_side_px": 60, "min_detector_conf": 0.25}
+}

@@ -162,13 +162,16 @@ class VideoAIThread(QThread):
     ready_signal = pyqtSignal()
     fps_signal = pyqtSignal(float)
 
-    def __init__(self, settings, parent=None):
+    def __init__(self, settings, parent=None, shadow=None):
+        """shadow: decisions_shadow.ShadowRuntime của phiên, hoặc None (mặc định: y như trước). Nó chỉ được chép crop
+        và nhận bản sao của các lệnh ITEM đã phát; không gì của nó chảy ngược về lệnh hay ESP32."""
         super().__init__(parent)
         self.settings = dict(settings)
         self.cancel = threading.Event()
         self.pipeline = None
         self.cap = None
         self.live = None
+        self.shadow = shadow
 
     def stop(self):
         self.cancel.set()
@@ -257,6 +260,12 @@ class VideoAIThread(QThread):
                 self.live.close()
             if self.cap is not None:
                 self.cap.release()
+            if self.shadow is not None:
+                # Không chờ: một luồng nền đợi các câu trả lời còn lại rồi ghi tổng kết (kế hoạch mục 5.3).
+                try:
+                    self.shadow.finish_in_background()
+                except Exception:  # noqa: BLE001 - shadow không bao giờ được làm hỏng việc dừng phiên
+                    pass
             self.camera_status_signal.emit(False)
 
     def process_frame(self, frame, when=None, index=None):
@@ -266,7 +275,8 @@ class VideoAIThread(QThread):
         của file. Không đưa thì đường xử lý coi mỗi khung cách nhau 1/30 giây.
         """
         if self.pipeline is None:
-            self.pipeline = FramePipeline(self.settings, self.ai)
+            observer = self.shadow.observer if self.shadow is not None else None
+            self.pipeline = FramePipeline(self.settings, self.ai, observer=observer)
             if self.pipeline.rejected_settings:
                 self.log_signal.emit(
                     "Cấu hình tracker có giá trị không dùng được, đã thay bằng mặc định: "
@@ -275,7 +285,15 @@ class VideoAIThread(QThread):
         annotated, events = self.pipeline.process(
             frame, health=self.live.check if self.live is not None else None, when=when, index=index
         )
+        emitted = []
         for event in events:
             if not self.cancel.is_set():
                 self.item_signal.emit(event)
+                emitted.append(event)
+        if self.shadow is not None:
+            # Mọi khung, kể cả khi không có lệnh (để dọn bộ đệm của vết hết hạn), và chỉ các lệnh ĐÃ phát: lệnh của
+            # khung mà phiên đang dừng không có ITEM, nên cũng không có job. observe_events tự chép sâu và nuốt lỗi.
+            from decisions_shadow.observer import observe_events
+
+            observe_events(self.shadow.observer, emitted, self.pipeline.tracker, index, when)
         return annotated

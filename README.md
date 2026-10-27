@@ -511,3 +511,108 @@ chuyền thật.** Sau khi nạp: thử tay từng kênh (`1`…`6`, `S`; dòng 
 đặt hai thùng** (khối 1 = hạt xanh, khối 2 = hạt chín; cuối băng để trống), đóng app rồi mở lại, bấm BẮT ĐẦU và tìm
 dòng `ESP32 chạy kế hoạch KHỐI 2 ĐÁNH TẤT CẢ, khớp với màn hình` trong nhật ký (tiêu đề đỏ = bo còn chạy kế hoạch
 khác), rồi chạy vài hạt từng nhóm ở từng làn: hạt nào cũng phải rời băng ở khối 1 hoặc khối 2.
+
+## 10. Nhánh shadow OpenAI Decisions (thử nghiệm, pha 1: chưa có mạng)
+
+Kế hoạch đầy đủ: `D:\Project\Ke_hoach_Decisions_API_shadow.md`. Package `decisions_shadow/` gửi **đúng một crop rõ
+nhất cho mỗi hạt có lệnh ITEM** tới `/v1/decisions`, chạy ở worker nền qua một hàng đợi có giới hạn, rồi đưa câu trả
+lời qua bảng mức cố định (Mức 1/2/3 hoặc `review_required`) và ghi vào `results.jsonl`. **Nó không điều khiển máy:**
+route của ITEM vẫn hoàn toàn do classifier local quyết định; lỗi của shadow không bao giờ làm dừng phiên hay đổi lệnh.
+
+Pha 1 chỉ chạy qua `tools/replay.py`, với client `fake` (trả lời ngay trong máy, không mạng, không đọc key) hoặc
+`mock` (server giả `tools/decisions_mock_server.py`, chỉ ở 127.0.0.1):
+```powershell
+copy decisions_shadow\decisions_shadow.example.json data\decisions_shadow.json
+python tools\replay.py D:\Project\belt-videos\2026-10-09-buoi1\do.mp4 --group chin --count 33 ^
+       --settings data\settings.json --decisions-config data\decisions_shadow.json --decisions-out data\decisions
+```
+Client `http` (gửi thật tới OpenAI, từ pha 2) chỉ mở khi đủ cả bốn khóa:
+1. cấu hình: `enabled`, `client: "http"`, `network.allow_network`, `crop.upscale_factor` = 1 và
+   `budget.max_sends_per_fruit` = 1 (code chỉ có biến thể `x1`, nên lần gửi thứ hai của một hạt là gửi lại đúng crop
+   đó);
+2. cờ lúc chạy, không lưu lại: `--decisions-client http --allow-network --allow-upload --confirmation
+   SEND_CROPS_TO_OPENAI_DECISIONS` (`client: "http"` trong cấu hình chưa đủ);
+3. file duyệt của chủ dự án (`--decisions-approval`): sha256 khớp `network.approval_sha256`, không khóa nào ghi hai lần,
+   đúng kiểu từng khóa, đúng phạm vi, model, lược đồ và mapping, `api_key_env` đúng là `"OPENAI_API_KEY"`, clip nằm
+   trong `allowed_sources`, `crop_variants` đúng là `["x1"]`, `max_sends_per_fruit` đúng là 1, có `max_requests` và
+   `max_usd`; cùng upload manifest đã duyệt (`--decisions-upload-manifest`): sha256 khớp `upload_manifest_sha256`,
+   không khóa nào ghi hai lần, số crop không vượt `max_requests`, clip đang chạy có trong manifest. Một khóa ghi hai lần
+   bị từ chối vì JSON lấy giá trị sau còn người duyệt đọc thấy giá trị đầu (file cấu hình cũng vậy);
+4. biến môi trường `OPENAI_API_KEY`. Tên biến cố định: `api_key_env` của cấu hình chỉ được là `OPENAI_API_KEY` và cổng
+   luôn đọc đúng biến đó, nên một cấu hình sửa tay không trỏ được client sang key của dịch vụ khác (HF, Roboflow,
+   W&B).
+
+Thiếu khóa nào thì không có kết nối nào; mọi bản ghi ra `review_required(network_disabled)` và lý do được in ra, ghi
+trong `gate.reasons` của header và summary. Key không bao giờ nằm trong file cấu hình, `data/settings.json`, log hay kết
+quả. Clip `kiem-tra-*` (theo tên clip hay tên bất kỳ file nào của nó, không phân biệt hoa thường) bị từ chối với mọi
+client, ở replay, ở `ShadowRuntime` và ở cổng. Tiền tố này cố định trong code: `sources.refuse_sealed_prefix` của cấu
+hình chỉ THÊM được một tiền tố nữa, không bỏ được `kiem-tra-`.
+
+Lô gửi thật luôn có một lần dry-run trước, trên đúng các clip và cấu hình của lô (`--mode all`, cùng máy, cùng
+settings):
+```powershell
+python tools\replay.py D:\Project\belt-videos\2026-10-09-buoi1 --settings data\settings.json ^
+       --decisions-config data\decisions_shadow.json --decisions-out data\decisions --decisions-client fake --dry-run-upload
+```
+- `--dry-run-upload` không bao giờ mở mạng, kể cả khi đủ các khóa của client http: client luôn là client giả, header và
+  summary ghi `dry_run: true`. Worker vẫn chọn crop và mã hóa PNG y như lô thật, với đúng các giá trị bị ép của lô thật
+  (`dedup.action` = `skip`, `max_sends_per_fruit` = 1, ghi trong `forced_config`), rồi ghi lại các crop SẼ gửi: hạt
+  nghi trùng mà lô thật sẽ bỏ không có trong manifest.
+- Mỗi LỆNH (một clip hay cả buổi quay) ghi đúng MỘT manifest, `<--decisions-out>\<tên lượt chạy>-upload-manifest.json`,
+  gồm mọi clip của lệnh, sha256 từng crop và chi phí ước tính; lệnh in sha256 của file đó. Một manifest cho cả lệnh,
+  không phải một manifest mỗi clip, vì file duyệt chỉ gắn với một `upload_manifest_sha256`.
+- Chủ dự án duyệt đúng các con số đó: ghi sha256 của manifest vào `upload_manifest_sha256` của file duyệt, sha256 của
+  file duyệt vào `network.approval_sha256` của cấu hình, rồi chạy lô thật bằng đúng lệnh đó, bỏ `--dry-run-upload`,
+  thay `--decisions-client fake` bằng `--decisions-client http` và thêm `--allow-network --allow-upload --confirmation
+  SEND_CROPS_TO_OPENAI_DECISIONS --decisions-approval <file duyệt> --decisions-upload-manifest <manifest trên>`.
+- Lô thật chỉ gửi crop có trong manifest (crop khác ra `review_required(crop_not_in_manifest)`), bỏ hạt nghi trùng
+  (`dedup.action` bị ép thành `skip`), và mỗi hạt gửi đúng một lần (`max_sends_per_fruit` = 1 ở cả file duyệt và cấu
+  hình). Các giá trị bị ép được ghi trong `forced_config` của header và summary.
+
+Trạng thái của client http nằm ở thư mục CỐ ĐỊNH của máy, `%LOCALAPPDATA%\CoffeeSorterAI\decisions-state\`, ngoài thư
+mục code và không phụ thuộc `--decisions-out`: chạy từ một worktree khác, từ app chính sau khi gộp code hay sau khi
+dọn `data\decisions` vẫn là cùng các bộ đếm và cùng sổ gửi. **Không xóa thư mục này khi một file duyệt còn dùng:** xóa
+là tổng của file duyệt và sổ gửi về 0, nên cùng file duyệt gửi lại được các hạt đã gửi.
+- `budget-YYYY-MM-DD.json`: request và USD ước tính của cả ngày (`max_requests_per_day`, `max_estimated_usd_per_day`
+  trong cấu hình);
+- `approval-<sha256 của file duyệt>.json`: tổng request và USD của file duyệt đó qua mọi lượt chạy và mọi ngày
+  (`max_requests`, `max_usd` của file duyệt);
+- `sent-<sha256 của file duyệt>.json`: số lần đã gửi mỗi crop, nên chạy lại cùng lệnh không gửi lại hạt nào
+  (`review_required(already_sent)`);
+- `budget.lock`: khóa chung mỗi lần đọc hay ghi các file trên, chờ tối đa `budget.lock_wait_s` (không quá 10 s). Khóa
+  còn sót do tiến trình bị giết làm mọi lần gửi ra `budget_lock_timeout`: chỉ xóa tay khi không có lượt chạy shadow nào
+  đang chạy.
+
+Trần request của một lệnh là giá trị nhỏ nhất giữa `max_requests_per_run` của cấu hình, `max_requests` của file duyệt
+và `--decisions-max-requests`; mọi clip của lệnh dùng chung một trần. Mọi clip của lệnh cũng dùng chung một bộ ngắt
+mạch: lỗi dừng lượt chạy (400, 401, 403, 3xx, hết hạn mức, key bị trả lại) ở một clip thì các clip sau của lệnh không
+gửi gì nữa (`review_required(breaker_open)`), và `decisions_command.breaker` của báo cáo ghi lý do. Client `fake` và
+`mock` chỉ đếm trong bộ nhớ và không bao giờ ghi vào thư mục trạng thái.
+
+Câu trả lời của client `fake` chỉ suy ra từ màu trung bình của crop để thử đường xử lý; nó KHÔNG phải phân loại thật.
+Câu trả lời của Decisions không bao giờ được dùng làm nhãn (`label_source_allowed: false` trong mọi bản ghi).
+
+Kiểm tra (không cần mạng, không cần key): `python -m unittest discover -s tests -p "test_decisions_*.py" -v`.
+
+### Trong app với camera thật (pha 3a)
+
+Mở bằng `CHAY_APP_DECISIONS.bat` trong worktree: script hỏi key (không hiện chữ, chỉ nằm trong tiến trình), chép
+`settings.json` của máy sang `data\settings.json` của worktree rồi mở app từ worktree. Phiên được ghi vào cơ sở dữ liệu
+của worktree; thư mục máy `D:\Project\CoffeeSorter_AI` không bị sửa. Khi app đóng, script quét kết quả, cơ sở dữ liệu
+và cài đặt: không được có key.
+
+Shadow chỉ bật cho một phiên khi đủ cả:
+- ô **"Gửi crop tới OpenAI (shadow)"** được chọn. Ô này bỏ chọn mỗi lần mở app, khóa lại khi phiên chạy, và không bao giờ
+  được lưu vào `data\settings.json` hay `sessions.settings`. Trong app nó đứng thay cho các cờ lúc chạy của replay;
+- phiên **"Chỉ xem AI"** (PREVIEW). Phiên điều khiển ESP32 không bao giờ có shadow ở pha này;
+- nguồn là **camera thật**, không phải file video;
+- `data\decisions_shadow.json` bật; với client `http`, cổng còn đòi file duyệt có `live_camera_allowed: true` (không cần
+  upload manifest, chỉ có trần) và `OPENAI_API_KEY` trong môi trường của app.
+
+Mỗi phiên bật shadow ghi vào `data\decisions\live\app_live_s<số phiên>_<giờ>\` (`results.jsonl`, `crops\`, và
+`summary.json` khi xong). Khung log hiện một dòng cho mỗi hạt có ITEM ("OpenAI · hạt … · máy R: AI chưa xếp được
+loại … · khả năng là quả cà phê …%") và một
+dòng tổng kết sau khi dừng phiên. Lúc dừng phiên, app không chờ: một luồng nền đợi các câu trả lời còn lại (tối đa
+`job_deadline_s` + 5 s) rồi ghi `summary.json`; đóng app trước lúc đó thì `results.jsonl` vẫn đủ các dòng đã ghi.
+Lỗi của response (429, hết hạn mức…) giữ thêm trong `request.history` các header `retry-after`, `x-ratelimit-*` và mã,
+loại, thông báo lỗi (đã che key), để biết đã chạm giới hạn nào.

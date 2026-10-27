@@ -78,9 +78,13 @@ def draw_guides(out, settings):
 
 
 class FramePipeline:
-    def __init__(self, settings, ai):
+    def __init__(self, settings, ai, observer=None):
         self.settings = dict(settings)
         self.ai = ai
+        # Nhánh shadow Decisions (decisions_shadow.ShadowObserver), mặc định tắt: None thì hành vi y như trước. Nó chỉ
+        # được chép crop ở mỗi khung; event ITEM được đưa cho nó ở nơi gọi process (decisions_shadow.observe_events).
+        self.observer = observer
+        self.observer_errors = 0
         # Classifier 3 nhóm (ai_engine.CoffeeAI.groups_only): ảnh AI ghi tên nhóm thay cho tên màu.
         self.groups_only = getattr(ai, "groups_only", False) is True
         # Hạt qua vạch mà chưa có phiếu nào được chia đều cho năm màu, như trước nay; với classifier 3 nhóm thì chia
@@ -98,6 +102,30 @@ class FramePipeline:
         self.sequence = 0
         self.predicted_items = 0  # số lệnh phát theo vị trí dự đoán (chỉ tracker v2)
 
+    def _raw_boxes(self, detections):
+        try:
+            return [tuple(float(v) for v in box) for box, _ in detections]
+        except Exception:  # noqa: BLE001
+            self.observer_errors += 1
+            return None
+
+    def _observe(self, method, *args):
+        """Gọi observer của shadow; mọi lỗi của nó bị nuốt và đếm, không bao giờ làm dừng phiên hay đổi ITEM."""
+        try:
+            getattr(self.observer, method)(*args)
+        except Exception:  # noqa: BLE001
+            self.observer_errors += 1
+
+    def _read_only(self, frame):
+        """View CHỈ ĐỌC của khung mà classifier dùng: observer lỗi không ghi được vào nó. None nếu không dựng được."""
+        try:
+            view = frame.view()
+            view.flags.writeable = False
+            return view
+        except Exception:  # noqa: BLE001
+            self.observer_errors += 1
+            return None
+
     def process(self, frame, health=None, draw=True, when=None, index=None):
         """Trả về (ảnh đã vẽ hoặc None, danh sách quyết định phát ra ở khung này).
 
@@ -111,6 +139,8 @@ class FramePipeline:
         h, w = frame.shape[:2]
         gate = h * self.settings["trigger_fraction"]
         detections = self.ai.detect(frame)
+        # Mọi khung của detector, TRƯỚC lọc làn: shadow dùng để biết crop có dính quả bên cạnh không.
+        raw_boxes = self._raw_boxes(detections) if self.observer is not None else None
         regions = lane_regions(self.settings, w, h)
         lane_of = None
         if regions:
@@ -130,6 +160,7 @@ class FramePipeline:
             )
         pending = []
         crops = []
+        sightings = [] if self.observer is not None else None
         for t, conf in tracked:
             if t.processed:
                 continue
@@ -141,6 +172,19 @@ class FramePipeline:
             if crop.size:
                 pending.append(t)
                 crops.append(crop)
+                if sightings is not None:
+                    try:
+                        sightings.append(
+                            (t.id, getattr(t, "group", None) or t.id, bool(getattr(t, "behind", False)), t.lane,
+                             float(conf), tuple(float(v) for v in t.bbox))
+                        )
+                    except Exception:  # noqa: BLE001 - shadow không bao giờ làm hỏng khung hình
+                        self.observer_errors += 1
+                        sightings = None
+        if sightings is not None and raw_boxes is not None:
+            view = self._read_only(frame)
+            if view is not None:
+                self._observe("on_crops", view, index, when, sightings, raw_boxes)
         probabilities = self.ai.classify(crops)
         if len(probabilities) != len(pending):
             raise RuntimeError("Classifier thiếu kết quả")

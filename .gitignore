@@ -9,3 +9,6 @@ ket_qua_camera.txt
 models/*.onnx
 models/*.onnx.data
 data/settings.json
+data/decisions/
+data/decisions_shadow.json
+.env

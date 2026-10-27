@@ -3,7 +3,7 @@
 import copy, json, time
 from pathlib import Path
 import cv2
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QImage, QPixmap
 from PyQt6.QtWidgets import (
     QMainWindow,
@@ -257,6 +257,13 @@ class LaneDialog(QDialog):
         )
 
 
+class ShadowLog(QObject):
+    """Đưa dòng log của nhánh shadow Decisions (phát từ luồng ghi và luồng nền của nó) sang luồng GUI. Sống cùng cửa
+    sổ, nên luồng nền của một phiên đã dừng vẫn báo được tổng kết mà không chạm vào VideoAIThread đã bị xóa."""
+
+    message = pyqtSignal(str)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, db_path=None):
         super().__init__()
@@ -287,7 +294,9 @@ class MainWindow(QMainWindow):
         self._preview_sequence = 0
         self._view_count = 0
         self._view_started = time.monotonic()
+        self.shadow_log = ShadowLog(self)
         self._build_ui()
+        self.shadow_log.message.connect(self.append_log)
         self._load_fields()
         self._buttons(False)
         self.refresh_history()
@@ -330,6 +339,13 @@ class MainWindow(QMainWindow):
         row.addWidget(self.batch)
         self.preview = QCheckBox("Chỉ xem AI (không điều khiển ESP32)")
         row.addWidget(self.preview)
+        # Khóa lúc chạy của nhánh shadow Decisions (kế hoạch mục 7.2): bỏ chọn mỗi lần mở app, không lưu vào settings.
+        self.send_crops = QCheckBox("Gửi crop tới OpenAI (shadow)")
+        self.send_crops.setToolTip(
+            "Chỉ trong phiên “Chỉ xem AI” với camera thật: gửi ảnh cắt của từng hạt có lệnh tới OpenAI và ghi câu trả "
+            "lời để so. Không đổi lệnh của máy. Cần data/decisions_shadow.json, file duyệt và OPENAI_API_KEY."
+        )
+        row.addWidget(self.send_crops)
         root.addLayout(row)
         body = QHBoxLayout()
         left = QVBoxLayout()
@@ -703,7 +719,11 @@ class MainWindow(QMainWindow):
         self.plan_line = None
         self._buttons(True)
         self._update_stats()
-        self.video_thread = VideoAIThread(self.settings)
+        shadow = self._start_shadow() if self.send_crops.isChecked() else None
+        if shadow is None:
+            self.video_thread = VideoAIThread(self.settings)
+        else:
+            self.video_thread = VideoAIThread(self.settings, shadow=shadow)
         self._preview_sequence = 0
         self._reset_view_fps()
         is_file = Path(self.settings["camera"]).is_file()
@@ -766,6 +786,27 @@ class MainWindow(QMainWindow):
         self.view_timer.start()
         self.append_log(f"Bắt đầu phiên #{self.session_id}.")
 
+    def _start_shadow(self):
+        """Nhánh shadow Decisions của phiên vừa mở (pha 3a), hoặc None. Không bao giờ ném lỗi: mọi lý do không bật
+        được thành một dòng log. Các dòng của luồng nền đi qua self.shadow_log sang luồng GUI."""
+        try:
+            from decisions_shadow.live import describe_record, describe_summary, live_runtime
+
+            emit = self.shadow_log.message.emit
+            # Dòng của luồng nền mang số phiên: sau Dừng → Bắt đầu, dòng của phiên cũ vẫn tới và không lẫn với phiên mới.
+            tag = f"#{self.session_id} "
+            runtime, message = live_runtime(
+                self.session_id, self.settings, True,
+                config.DATA_DIR / "decisions_shadow.json", config.DATA_DIR / "decisions" / "live",
+                log=lambda text: emit(tag + str(text)),
+                on_record=lambda record: emit(tag + describe_record(record)),
+                on_finished=lambda summary: emit(tag + describe_summary(summary)),
+            )
+        except Exception as e:  # noqa: BLE001 - shadow hỏng không được chặn phiên
+            runtime, message = None, f"Shadow Decisions: TẮT (lỗi: {type(e).__name__})."
+        self.append_log(message)
+        return runtime
+
     def _connect_worker(self, worker, signal, callback):
         # Phản hồi đến muộn từ phiên trước không được ghi vào phiên mới.
         def forward(*args):
@@ -790,6 +831,7 @@ class MainWindow(QMainWindow):
         self.hardware_box.setEnabled(not running)
         self.apply_btn.setEnabled(not running)
         self.preview.setEnabled(not running)
+        self.send_crops.setEnabled(not running)
         self.batch.setEnabled(not running)
 
     def stop_system(self):

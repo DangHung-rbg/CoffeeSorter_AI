@@ -68,9 +68,11 @@ bỏ khung dưới đây cho nó đúng điều kiện của app thật và dấ
                                       đồng hồ chỉ nhảy từng nấc 15,6 ms. Kết quả phải giống lần chạy không có hai tham số này.
 Báo cáo ghi tracker đang dùng và, với mỗi lệnh, "predicted": true nếu lệnh được phát theo vị trí dự đoán (hạt khuất
 ngay trước vạch); score.predicted là tổng số lệnh như vậy.
-Báo cáo cũng ghi classifier có mấy đầu ra (provenance.classifier_outputs: 5 màu hoặc 3 nhóm; classifier_classes là
-tên lớp theo thứ tự đầu ra). Với classifier 3 nhóm (U, R, D), "color" của mỗi lệnh chỉ là green / red / brown ghi thay
-cho nhóm và hai ô yellow, black của "probabilities" luôn bằng 0; nhóm của lệnh vẫn là "route".
+Báo cáo cũng ghi classifier có mấy đầu ra (provenance.classifier_outputs: 5 màu, 3 nhóm hoặc 4 nhóm; classifier_classes
+là tên lớp theo thứ tự đầu ra). Với classifier 3 nhóm (U, R, D), "color" của mỗi lệnh chỉ là green / red / brown ghi
+thay cho nhóm và hai ô yellow, black của "probabilities" luôn bằng 0. Với classifier 4 nhóm (U, R, D, V), "color" là
+green / red / brown / other ghi thay cho nhóm và "probabilities" là bốn số theo thứ tự U, R, D, V. Nhóm của lệnh vẫn
+là "route": U chưa chín, R chín, D khô, V vật khác, X lỗi (AI chưa đủ chắc).
 
 Chế độ realtime làm như luồng camera của app (video_thread.LatestCamera): một đồng hồ chạy suốt clip; xử lý xong một
 khung (tốn d giây) thì lấy ngay khung mới nhất đã tới trước lúc đó, các khung ở giữa bị bỏ; chưa có khung nào mới
@@ -101,8 +103,8 @@ thư mục chứa <tên clip>.json.
 Kết luận của buổi quay chỉ là ĐẠT khi mọi điều sau đều đo được và đạt; thiếu dữ liệu thì là CHƯA ĐỦ DỮ LIỆU:
   - băng tải trống: không quá --max-empty-items lệnh trên mỗi clip trống, và đã xem ít nhất --min-empty-seconds giây;
   - số lệnh bằng số hạt trên từng clip có hạt (lệch không quá --max-count-error);
-  - đủ ba nhóm chưa chín, chín, khô;
-  - đúng nhóm trên tổng số hạt và trên từng nhóm; tỉ lệ "chưa chắc" (hạt nhóm "không chắc" được đếm số lệnh nhưng
+  - đủ ba nhóm chưa chín, chín, khô (nhóm "vat-khac" được chấm khi có clip, nhưng không bắt buộc phải có);
+  - đúng nhóm trên tổng số hạt và trên từng nhóm; tỉ lệ "lỗi" (lệnh X; hạt nhóm "không chắc" được đếm số lệnh nhưng
     không tính vào các tỉ lệ này);
   - khi có --reference: không có lệnh thừa hay thiếu nào so với file tham chiếu, và clip có hạt nào cũng có file;
   - không clip nào bị từ chối. Clip bị từ chối gồm: thiếu .avi/.csv/.json, thiếu phần, chưa đóng xong, clip có hạt
@@ -148,8 +150,11 @@ EMPTY_GROUP = "bang-tai-trong"
 SEALED_PREFIX = "kiem-tra-"
 # Ba nhóm mà buổi quay nào cũng phải có thì mới kết luận được.
 FRUIT_GROUPS = ("chua-chin", "chin", "kho")
-# Nhóm của clip -> nhóm app phải phát ra; None nghĩa là không có nhóm kỳ vọng.
-GROUP_ROUTES = {EMPTY_GROUP: None, "chua-chin": "U", "chin": "R", "kho": "D", "khong-chac": None}
+# Nhóm của clip -> nhóm app phải phát ra; None nghĩa là không có nhóm kỳ vọng. "vat-khac" (vật không phải quả cà phê)
+# chỉ đúng được với classifier có nhóm V (classifier 4 nhóm); classifier 5 màu hay 3 nhóm không bao giờ phát ra V.
+GROUP_ROUTES = {EMPTY_GROUP: None, "chua-chin": "U", "chin": "R", "kho": "D", "vat-khac": "V", "khong-chac": None}
+# Các nhóm app có thể phát ra, theo thứ tự cột của bảng và của per_route.
+ROUTES = ("U", "R", "D", "V", "X")
 KNOWN_GROUPS = tuple(GROUP_ROUTES) + tuple(SEALED_PREFIX + group for group in FRUIT_GROUPS)
 CODE_FILES = ("pipeline.py", "domain.py", "ai_engine.py", "config.py", "tools/replay.py")
 # Những khóa cấu hình có ảnh hưởng tới kết quả chạy lại; các khóa khác (camera, cổng COM…) bị bỏ qua.
@@ -863,7 +868,7 @@ def replay_clip(clip, settings, ai, mode, first=0, stop=None, image_dir=None, sh
 def score_items(items, group, expected, min_observations):
     """So lệnh đã phát với sự thật của clip: nhóm kỳ vọng theo nhóm clip, số hạt theo số đã đếm."""
     route = GROUP_ROUTES.get(base_group(group)) if group else None
-    per_route = {name: sum(item["route"] == name for item in items) for name in "URDX"}
+    per_route = {name: sum(item["route"] == name for item in items) for name in ROUTES}
     lanes = collections.Counter(item["lane"] for item in items)
     observations = collections.Counter(item["observations"] for item in items)
     few = sum(item["observations"] < min_observations for item in items)
@@ -881,7 +886,7 @@ def score_items(items, group, expected, min_observations):
         "correct_share": round(capped / expected, 4) if route and expected else None,
         "wrong": len(items) - per_route[route] - per_route["X"] if route else None,
         "uncertain": per_route["X"],
-        # Hạt có ít lần quan sát hơn min_observations luôn bị app xếp "chưa chắc"; phần còn lại là do phiếu.
+        # Hạt có ít lần quan sát hơn min_observations luôn bị app xếp "lỗi" (X); phần còn lại là do phiếu.
         "few_observations": few,
         # Lệnh phát theo vị trí dự đoán: hạt khuất ngay trước vạch (chỉ tracker v2 mới có).
         "predicted": sum(bool(item.get("predicted")) for item in items),
@@ -1056,7 +1061,7 @@ def group_totals(reports):
             found.update(clips=1, **{key: report["alignment"][key] for key in ("matched", "extra", "missing")})
     result = {}
     for group, row in totals.items():
-        keys = ["clips", "expected", "items", "U", "R", "D", "X", "extra", "missing", "few_observations"]
+        keys = ["clips", "expected", "items", *ROUTES, "extra", "missing", "few_observations"]
         result[group] = {key: row[key] for key in keys}
         routed = GROUP_ROUTES[group] is not None
         for key in ("correct", "correct_capped", "wrong"):
@@ -1156,7 +1161,7 @@ def model_hashes(settings):
 
 
 def classifier_outputs(ai):
-    """Số đầu ra của classifier đang dùng (5 màu hoặc 3 nhóm); None nếu AI không cho biết."""
+    """Số đầu ra của classifier đang dùng (5 màu, 3 nhóm hoặc 4 nhóm); None nếu AI không cho biết."""
     count = getattr(ai, "classifier_outputs", None)
     return count if isinstance(count, int) and not isinstance(count, bool) else None
 
@@ -1176,9 +1181,10 @@ def provenance(settings, ai, argv):
         "command": list(argv),
         "code": {name: sha256_file(config.BASE_DIR / name) for name in CODE_FILES},
         "models": model_hashes(settings),
-        # Classifier có mấy đầu ra và chúng là gì (ai_engine.CoffeeAI): 5 màu, hoặc 3 nhóm U, R, D. Với 3 nhóm,
-        # "color" của mỗi lệnh chỉ là green / red / brown ghi thay cho nhóm, và hai ô yellow, black của
-        # "probabilities" luôn bằng 0. None: AI đưa vào không cho biết (AI giả của test).
+        # Classifier có mấy đầu ra và chúng là gì (ai_engine.CoffeeAI): 5 màu, 3 nhóm U, R, D hoặc 4 nhóm U, R, D, V.
+        # Với 3 nhóm, "color" của mỗi lệnh chỉ là green / red / brown ghi thay cho nhóm, và hai ô yellow, black của
+        # "probabilities" luôn bằng 0. Với 4 nhóm, "color" là green / red / brown / other ghi thay cho nhóm và
+        # "probabilities" là bốn số U, R, D, V. None: AI đưa vào không cho biết (AI giả của test).
         "classifier_outputs": classifier_outputs(ai),
         "classifier_classes": classifier_classes(ai),
         "git": git_state(config.BASE_DIR),
@@ -1254,6 +1260,9 @@ def print_run(report, ai):
         if outputs == len(config.GROUPS):
             print("  Classifier 3 nhóm không cho màu: color của mỗi lệnh chỉ là green / red / brown ghi thay cho nhóm "
                   "U / R / D.")
+        elif outputs == len(config.FOUR_GROUPS):
+            print("  Classifier 4 nhóm không cho màu: color của mỗi lệnh chỉ là green / red / brown / other ghi thay "
+                  "cho nhóm U / R / D / V; probabilities là bốn số theo thứ tự U, R, D, V.")
     git = report["provenance"]["git"]
     if git["commit"] is None:
         print("Mã nguồn: không đọc được trạng thái git.")
@@ -1304,7 +1313,7 @@ def print_clip(report):
           f"p99 {timing['p99_ms']:.1f} ms (khung đầu {timing['first_ms']:.1f} ms); xử lý {rate} khung mỗi giây "
           "của clip.")
     routes = score["per_route"]
-    print(f"Lệnh ITEM: {score['items']} (U {routes['U']}, R {routes['R']}, D {routes['D']}, X {routes['X']}).")
+    print(f"Lệnh ITEM: {score['items']} (" + ", ".join(f"{name} {routes.get(name, 0)}" for name in ROUTES) + ").")
     for lane, sequence in report["lanes"].items():
         entries = ", ".join(f"khung {entry['frame']} ({entry['seconds']:.3f} s) {entry['route']}" for entry in sequence)
         print(f"  Làn {lane}, {len(sequence)} lệnh: {entries}")
@@ -1315,7 +1324,7 @@ def print_clip(report):
         print(f"Kỳ vọng {score['expected_count']} lệnh, {target}: lệch số lượng {difference_text(score)} "
               "(số lệnh trừ số hạt).")
     if score["expected_route"]:
-        print(f"  Đúng nhóm {score['correct']}, sai nhóm {score['wrong']}, chưa chắc {score['uncertain']}.")
+        print(f"  Đúng nhóm {score['correct']}, sai nhóm {score['wrong']}, lỗi (X) {score['uncertain']}.")
     print(f"  Lệnh có dưới {report['settings']['min_observations']} lần quan sát: {score['few_observations']}; "
           f"số lần quan sát -> số lệnh: {score['observation_histogram']}")
     print(f"  Tracker {report['settings']['tracker']}; lệnh phát theo vị trí dự đoán (hạt khuất ngay trước vạch): "
@@ -1349,7 +1358,7 @@ def print_clip(report):
 
 
 def print_session(reports, skipped, refused, result, with_reference):
-    headers = ["clip", "nhóm", "khung", "bỏ", "số hạt", "lệnh", "lệch", "U", "R", "D", "X", "đúng", "sai", "đúng %",
+    headers = ["clip", "nhóm", "khung", "bỏ", "số hạt", "lệnh", "lệch", *ROUTES, "đúng", "sai", "đúng %",
                "ít quan sát"]
     if with_reference:
         headers += ["khớp", "lệnh thừa", "lệnh thiếu"]
@@ -1358,7 +1367,7 @@ def print_session(reports, skipped, refused, result, with_reference):
         routes = row.get("per_route", row)
         share = None if row["correct_share"] is None else f"{100 * row['correct_share']:.1f}"
         cells = [first, group, *frames, row.get("expected_count", row.get("expected")), row["items"],
-                 difference_text(row), routes["U"], routes["R"], routes["D"], routes["X"], row["correct"],
+                 difference_text(row), *(routes.get(name, 0) for name in ROUTES), row["correct"],
                  row["wrong"], share, row["few_observations"]]
         if with_reference:
             cells += [None] * 3 if alignment is None else [alignment[key] for key in ("matched", "extra", "missing")]
@@ -1387,7 +1396,7 @@ def print_session(reports, skipped, refused, result, with_reference):
         "groups": "Số nhóm hạt có clip (chưa chín, chín, khô), cần đủ",
         "correct": "Đúng nhóm trên tổng số hạt, cần ít nhất",
         "correct_per_group": "Đúng nhóm của nhóm thấp nhất, cần ít nhất",
-        "uncertain": "Chưa chắc trên tổng số hạt, phải dưới",
+        "uncertain": "Lỗi (X, AI chưa đủ chắc) trên tổng số hạt, phải dưới",
         "lane_sequence": "Lệnh thừa và thiếu so với file tham chiếu trên các clip có hạt, cho phép tối đa",
         "clips_readable": "Số clip không chạy được, cho phép tối đa",
     }

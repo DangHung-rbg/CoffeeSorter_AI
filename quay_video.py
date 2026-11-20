@@ -48,6 +48,8 @@ GROUPS = (
     ("chua-chin", "Chưa chín"),
     ("chin", "Chín"),
     ("kho", "Khô"),
+    # Nhóm mới (30/10/2026) cho vật không phải quả cà phê; tools/replay.py chấm clip của nó theo nhóm V.
+    ("vat-khac", "Vật khác (không phải cà phê)"),
     ("khong-chac", "Không chắc (để riêng)"),
     ("kiem-tra-chua-chin", "KIỂM TRA: chưa chín (túi kiểm tra)"),
     ("kiem-tra-chin", "KIỂM TRA: chín (túi kiểm tra)"),

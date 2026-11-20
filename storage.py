@@ -94,18 +94,20 @@ class Store:
             )
 
     def stats(self, session):
-        # Các làn của máy, cộng thêm làn 4 nếu phiên cũ (máy 4 làn, trước 09/10/2026) có hạt ở đó.
-        result = {i: {r: 0 for r in "UDRX"} for i in range(1, config.NUM_LANES + 1)}
+        # Số hạt theo làn và nhóm (config.ROUTES: U, R, D, V, X; phiên cũ chưa có nhóm V thì V = 0). Các làn của máy,
+        # cộng thêm làn 4 nếu phiên cũ (máy 4 làn, trước 09/10/2026) có hạt ở đó.
+        result = {i: dict.fromkeys(config.ROUTES, 0) for i in range(1, config.NUM_LANES + 1)}
         for row in self.db.execute(
             "SELECT lane,route,COUNT(*) n FROM items WHERE session_id=? GROUP BY lane,route",
             (session,),
         ):
-            result.setdefault(row["lane"], {r: 0 for r in "UDRX"})[row["route"]] = row["n"]
+            result.setdefault(row["lane"], dict.fromkeys(config.ROUTES, 0))[row["route"]] = row["n"]
         return dict(sorted(result.items()))
 
     def sessions(self, query=""):
+        # unripe = U (chưa chín), rejected = D (khô), other = V (vật khác), ripe = R (chín), uncertain = X (lỗi).
         return self.db.execute(
-            """SELECT s.*,COUNT(i.seq) total,SUM(CASE WHEN i.route='U' THEN 1 ELSE 0 END) unripe,SUM(CASE WHEN i.route='D' THEN 1 ELSE 0 END) rejected,SUM(CASE WHEN i.route='R' THEN 1 ELSE 0 END) ripe,SUM(CASE WHEN i.route='X' THEN 1 ELSE 0 END) uncertain FROM sessions s LEFT JOIN items i ON s.id=i.session_id WHERE s.name LIKE ? OR s.started LIKE ? GROUP BY s.id ORDER BY s.id DESC LIMIT 500""",
+            """SELECT s.*,COUNT(i.seq) total,SUM(CASE WHEN i.route='U' THEN 1 ELSE 0 END) unripe,SUM(CASE WHEN i.route='D' THEN 1 ELSE 0 END) rejected,SUM(CASE WHEN i.route='V' THEN 1 ELSE 0 END) other,SUM(CASE WHEN i.route='R' THEN 1 ELSE 0 END) ripe,SUM(CASE WHEN i.route='X' THEN 1 ELSE 0 END) uncertain FROM sessions s LEFT JOIN items i ON s.id=i.session_id WHERE s.name LIKE ? OR s.started LIKE ? GROUP BY s.id ORDER BY s.id DESC LIMIT 500""",
             (f"%{query}%", f"%{query}%"),
         ).fetchall()
 
@@ -127,12 +129,16 @@ class Store:
             "confidence",
             "delivery",
             "probabilities",
+            # Tên nhóm bằng chữ (config.GROUP_LABELS) cạnh mã nhóm ở cột route: U Chưa chín, R Chín, D Không đạt,
+            # V Vật khác, X Chưa chắc. Cột thêm ở cuối, các cột cũ giữ nguyên chỗ.
+            "route_label",
         ]
         with open(path, "w", encoding="utf-8-sig", newline="") as f:
             writer = csv.DictWriter(f, fields)
             writer.writeheader()
             for row in rows:
                 values = dict(row)
+                values["route_label"] = config.GROUP_LABELS.get(values["route"], values["route"])
                 for k, v in values.items():
                     if isinstance(v, str) and v.startswith(("=", "+", "-", "@")):
                         values[k] = "'" + v

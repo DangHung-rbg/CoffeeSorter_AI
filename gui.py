@@ -36,33 +36,51 @@ from video_thread import VideoAIThread
 from serial_manager import SerialManager
 
 
+# Bốn cột đếm trên màn hình, theo thứ tự thùng dọc băng: chưa chín (khối 1 đánh); không đạt và vật khác (khối 2 đánh
+# chung một thùng); chín (chạy tới cuối băng). Cột "Không đạt" cộng nhóm D (không đạt) và X (AI chưa chắc): chủ máy tính
+# quả AI không nhận diện được là không đạt. Cột "Vật khác" (V) giữ riêng theo yêu cầu của chủ máy (30/10/2026).
+SHOWN_COLUMNS = (
+    (config.GROUP_LABELS["U"], ("U",)),
+    (config.GROUP_LABELS["D"], ("D", "X")),
+    (config.GROUP_LABELS["V"], ("V",)),
+    (config.GROUP_LABELS["R"], ("R",)),
+)
+SHOWN_LABELS = tuple(label for label, _ in SHOWN_COLUMNS)
+
+
 def shown_counts(row):
-    """Bốn nhóm đã lưu (U, R, D, X) → bốn số trên màn hình của máy ba ngả (kế hoạch 'D' của firmware 3 làn):
-    chưa chín (khối 1 đánh), chín (chạy tới cuối băng), lỗi + chưa chắc (khối 2 đánh) và tổng.
+    """Năm nhóm đã lưu (U, R, D, V, X) → năm số trên màn hình của máy ba ngả (kế hoạch 'D' của firmware 3 làn), theo
+    thứ tự thùng dọc băng (SHOWN_COLUMNS): chưa chín (khối 1 đánh), không đạt = D + X và vật khác (khối 2 đánh), chín
+    (chạy tới cuối băng), rồi tổng.
 
-    Khối 2 đánh hạt lỗi (nâu/đen, D) và hạt AI chưa chắc (X) vào chung một thùng, nên hai nhóm đó chung một cột.
-    Dữ liệu đã lưu vẫn giữ riêng bốn nhóm.
+    Dữ liệu đã lưu vẫn giữ riêng D và X (file CSV, cột route). Nhóm không có trong `row` (phiên cũ, trước khi có nhóm V)
+    được đếm là 0.
     """
-    rejected = row["D"] + row["X"]
-    return [row["U"], row["R"], rejected, row["U"] + row["R"] + rejected]
+    counts = [sum(row.get(route, 0) for route in routes) for _, routes in SHOWN_COLUMNS]
+    return counts + [sum(counts)]
 
 
-# Chữ trên màn hình viết theo kế hoạch 'D' của firmware 3 làn: khối 1 đánh chưa chín (xanh/vàng), khối 2 đánh hạt
-# lỗi (nâu/đen) và hạt AI chưa chắc, hạt chín chạy tới cuối băng. ESP32 có thể vẫn chạy kế hoạch khác (chưa nạp lại
-# firmware, SORT_PLAN = 'T' hoặc 'R'): khi app nhận ra điều đó, tiêu đề và chú thích đổi sang bản cảnh báo bên dưới,
-# nói bằng chữ bo đó đang làm gì. Chỉ báo, không bao giờ dừng phiên.
-PLAN_TITLE = "KHỐI 1: CHƯA CHÍN → KHỐI 2: LỖI + CHƯA CHẮC → CUỐI BĂNG: CHÍN"
+# Chữ trên màn hình viết theo kế hoạch 'D' của firmware 3 làn (chủ máy chốt ngày 30/10/2026: "chạy tới cuối băng là hạt
+# chín, khối 1 là chưa chín, khối 2 là không đạt"; chiều cùng ngày: ba nhóm chín, chưa chín, không đạt như cũ, thêm cột
+# vật khác): khối 1 đánh chưa chín, khối 2 đánh không đạt (kể cả chưa chắc) và vật khác, quả chín chạy tới cuối băng. Bản đổi sang kế hoạch 'R' ngày 29/10/2026 chưa từng
+# được nạp vào bo. ESP32 có thể vẫn chạy kế hoạch khác (SORT_PLAN = 'T' hoặc 'R'): khi app nhận ra điều đó, tiêu đề và
+# chú thích đổi sang bản cảnh báo bên dưới, nói bằng chữ bo đó đang làm gì. Chỉ báo, không bao giờ dừng phiên.
+SCREEN_PLAN = "D"
+PLAN_TITLE = "KHỐI 1: CHƯA CHÍN → KHỐI 2: KHÔNG ĐẠT + VẬT KHÁC → CUỐI BĂNG: CHÍN"
 PLAN_TITLE_STYLE = "font-size:17px;font-weight:bold;padding:12px;color:#164c80;"
 PLAN_NOTE = (
-    "Lỗi = hạt nâu/đen; chưa chắc = AI chưa đủ chắc. Hạt chín không bị đánh, chạy tới cuối băng. "
-    "File CSV vẫn ghi riêng 4 nhóm của AI.\n"
-    "KHÔNG đưa tay vào băng khi phiên đang chạy: vật đi qua cảm biến khối 2 mà không có lệnh của AI cũng bị đánh."
+    "Chín = quả đỏ tươi đến đỏ sẫm; chưa chín = quả xanh đến vàng; không đạt = mọi quả còn lại (nâu, đen/khô, hư) "
+    "và quả AI chưa chắc; vật khác = vật không phải quả cà phê. Quả chín không bị đánh, chạy tới cuối băng. Khối 2 "
+    "đánh không đạt và vật khác vào chung một thùng; bảng đếm tách riêng cột vật khác. Cột “Vật khác” chỉ có số khi "
+    "classifier có nhóm vật khác (classifier 4 nhóm).\n"
+    "KHÔNG đưa tay vào băng khi phiên đang chạy: vật đi qua cảm biến khối 2 mà không có lệnh của AI cũng bị đánh; ở "
+    "khối 1 nó có thể lấy lệnh của một hạt chưa chín đang chờ."
 )
 # Kế hoạch khác 'D' mà bo có thể đang chạy: "T" = khối 2 đánh tất cả (firmware 3 làn từ 09/10 tới 23/10/2026);
-# "R" = khối 2 chỉ đánh hạt chín.
+# "R" = khối 2 chỉ đánh hạt chín (bản 29/10/2026, chưa nạp).
 OTHER_PLAN_TITLE = {
-    "T": "ESP32 CHẠY KẾ HOẠCH T:  KHỐI 2 ĐÁNH HẾT  →  HẠT CHÍN RƠI CHUNG THÙNG VỚI HẠT LỖI",
-    "R": "ESP32 CHẠY KẾ HOẠCH R:  KHỐI 2 CHỈ ĐÁNH HẠT CHÍN  →  LỖI VÀ CHƯA CHẮC CHẠY TỚI CUỐI BĂNG",
+    "T": "ESP32 CHẠY KẾ HOẠCH T:  KHỐI 2 ĐÁNH HẾT  →  QUẢ CHÍN RƠI CHUNG THÙNG VỚI KHÔNG ĐẠT, VẬT KHÁC",
+    "R": "ESP32 CHẠY KẾ HOẠCH R:  KHỐI 2 CHỈ ĐÁNH QUẢ CHÍN  →  KHÔNG ĐẠT VÀ VẬT KHÁC CHẠY TỚI CUỐI BĂNG",
 }
 OTHER_PLAN_TITLE_STYLE = "font-size:17px;font-weight:bold;padding:12px;color:white;background:#bb3333;"
 OTHER_PLAN_NOTE = {
@@ -70,24 +88,27 @@ OTHER_PLAN_NOTE = {
         "ESP32 ĐANG CHẠY KẾ HOẠCH T: khối 2 đánh mọi hạt tới cảm biến của nó, kể cả hạt chín; cuối băng không có "
         "hạt nào. Cột “Chín” là số AI đếm, không phải số hạt ở cuối băng."
     ),
-    "R": "ESP32 ĐANG CHẠY KẾ HOẠCH R: khối 2 chỉ đánh hạt chín; hạt lỗi và hạt AI chưa chắc chạy tới cuối băng.",
+    "R": (
+        "ESP32 ĐANG CHẠY KẾ HOẠCH R: khối 2 chỉ đánh hạt chín; không đạt và vật khác chạy tới cuối băng. "
+        "Thùng khối 2 và thùng cuối băng bị đổi chỗ so với chữ trên màn hình."
+    ),
 }
 OTHER_PLAN_LOG = {
     "T": (
-        "CẢNH BÁO: ESP32 đang chạy KẾ HOẠCH T ({why}): khối 2 đánh MỌI hạt, hạt chín rơi chung thùng với hạt lỗi và "
-        "hạt chưa chắc. Muốn hạt chín chạy tới cuối băng: dừng phiên rồi nạp firmware 3 làn mới (SORT_PLAN = 'D')."
+        "CẢNH BÁO: ESP32 đang chạy KẾ HOẠCH T ({why}): khối 2 đánh MỌI hạt, quả chín rơi chung thùng với không đạt "
+        "và vật khác. Muốn quả chín chạy tới cuối băng: dừng phiên rồi nạp firmware 3 làn mới (SORT_PLAN = 'D')."
     ),
     "R": (
-        "CẢNH BÁO: ESP32 đang chạy KẾ HOẠCH R ({why}): khối 2 CHỈ đánh hạt chín; hạt lỗi và hạt chưa chắc chạy tới "
-        "cuối băng. Muốn khối 2 đánh hạt lỗi và chưa chắc: dừng phiên rồi nạp firmware 3 làn mới (SORT_PLAN = 'D')."
+        "CẢNH BÁO: ESP32 đang chạy KẾ HOẠCH R ({why}): khối 2 CHỈ đánh quả chín; không đạt và vật khác chạy tới "
+        "cuối băng. Muốn khối 2 đánh không đạt và vật khác: dừng phiên rồi nạp firmware 3 làn mới (SORT_PLAN = 'D')."
     ),
 }
 # Firmware 3 làn từ 09/10/2026 in dòng <INFO:3LAN:...> NGAY SAU dòng <ARMED:...> của mỗi phiên mới. Bo không in dòng đó
-# mang firmware cũ hơn: khối 2 của nó đánh hạt lỗi và chưa chắc như kế hoạch 'D', nhưng app không kiểm được. (Từ
-# 23/10/2026 app chỉ nói chuyện với firmware COFFEE3, bản nào cũng in dòng đó; phần này chỉ để phòng hờ.)
+# mang firmware cũ hơn: khối 2 của nó đánh lệnh D và X (không đạt, vật khác) như kế hoạch 'D', nhưng app không kiểm
+# được. (Từ 23/10/2026 app chỉ nói chuyện với firmware COFFEE3, bản nào cũng in dòng đó; phần này chỉ để phòng hờ.)
 PLAN_UNNAMED_LOG = (
     "CHÚ Ý: ESP32 không tự báo kế hoạch (không có dòng <INFO:3LAN:...> ngay sau <ARMED:...>): bo này mang firmware "
-    "cũ hơn bản 09/10/2026. Firmware cũ cũng cho khối 2 đánh hạt lỗi và chưa chắc, nhưng app chưa kiểm được. "
+    "cũ hơn bản 09/10/2026. Firmware cũ cũng cho khối 2 đánh không đạt và vật khác, nhưng app chưa kiểm được. "
     "Nên dừng phiên rồi nạp firmware 3 làn mới (SORT_PLAN = 'D')."
 )
 NOTE_HEAD = "Đếm theo AI tại vạch camera.\n"
@@ -100,8 +121,8 @@ NOTE_TAIL = (
 def board_plan_from_info(message):
     """Kế hoạch ghi trong dòng <INFO:3LAN:...> của firmware 3 làn (in lúc khởi động và sau mỗi lần ARM).
 
-    "D" = khối 2 đánh hạt lỗi và chưa chắc (đúng với chữ trên màn hình), kể cả bản firmware trước 09/10/2026 mà
-    dòng của nó không ghi kế hoạch; "T" = khối 2 đánh tất cả; "R" = khối 2 chỉ đánh hạt chín; None = không phải
+    "D" = khối 2 đánh lệnh D và X: không đạt, vật khác (đúng với chữ trên màn hình), kể cả bản firmware trước 09/10/2026
+    mà dòng của nó không ghi kế hoạch; "T" = khối 2 đánh tất cả; "R" = khối 2 chỉ đánh hạt chín; None = không phải
     dòng đó."""
     if not message.startswith("<INFO:3LAN:"):
         return None
@@ -115,16 +136,18 @@ def board_plan_from_event(route, status):
     """Kế hoạch ESP32 đang chạy, suy từ MỘT phản hồi PASS của khối 2 cho lệnh thuộc nhóm `route`.
 
     Kế hoạch 'T' hẹn phát (WAIT / ACT / SKIP) cho MỌI lệnh ở khối 2, không bao giờ cho đi qua (PASS). Vậy một dòng
-    PASS của khối 2 nói được bo chạy kế hoạch nào: lệnh R đi qua = "D" (khối 2 đánh hạt lỗi và chưa chắc, đúng với
-    màn hình); lệnh D hoặc X đi qua = "R" (khối 2 chỉ đánh hạt chín). Phản hồi mang số seq của chính lệnh đó (hạt
-    lệch thứ tự trong làn không làm sai). Dùng cho firmware không in dòng INFO (bản cũ hơn 09/10/2026); các bản
-    đó không có kế hoạch 'T'. None = dòng này không nói được gì: khối 2 hẹn phát, khối 1, EXPIRED,
-    accepted..."""
+    PASS của khối 2 nói được bo chạy kế hoạch nào: lệnh R đi qua = "D" (khối 2 đánh không đạt và vật khác, đúng với màn
+    hình); lệnh D hoặc X đi qua = "R" (khối 2 chỉ đánh hạt chín). Bo chỉ biết nhóm đã gửi xuống nó, nên xét theo
+    config.BOARD_ROUTE: một hạt nhóm V (vật khác) đã được gửi xuống thành D, và V đi qua cũng là "R". Phản hồi mang số
+    seq của chính lệnh đó (hạt lệch thứ tự trong làn không làm sai). Dùng cho firmware không in dòng INFO (bản cũ hơn
+    09/10/2026); các bản đó không có kế hoạch 'T'. None = dòng này không nói được gì: khối 2 hẹn phát, khối 1,
+    EXPIRED, accepted..."""
     if status != "block2_PASS":
         return None
-    if route == "R":
+    board = config.BOARD_ROUTE.get(route)
+    if board == "R":
         return "D"
-    return "R" if route in ("D", "X") else None
+    return "R" if board in ("D", "X") else None
 
 
 def session_plan_text(rows):
@@ -132,14 +155,15 @@ def session_plan_text(rows):
 
     `rows` = các bộ (route, delivery, số hạt) của phiên. Số trên màn hình theo nhóm AI; câu này nói khối 2 thật sự
     đã đánh gì, vì phiên chạy bằng firmware khác kế hoạch 'D' thì hạt rơi vào thùng khác: 'T' đánh cả hạt chín
-    (R bị khối 2 đánh), 'R' cho hạt lỗi và chưa chắc đi qua. Phiên xem AI hoặc phiên chưa có phản hồi nào của khối 2
-    thì trả về chuỗi rỗng; dữ liệu mâu thuẫn (cả hạt chín lẫn hạt lỗi, chưa chắc đều được cho đi qua) cũng vậy.
+    (R bị khối 2 đánh), 'R' cho không đạt và vật khác đi qua (vật khác V được gửi xuống bo thành D). Phiên xem AI hoặc
+    phiên chưa có phản hồi nào của khối 2 thì trả về chuỗi rỗng; dữ liệu mâu thuẫn (cả hạt chín lẫn không đạt, vật khác
+    đều được cho đi qua) cũng vậy.
     Phiên không cho hạt nào đi qua khối 2: "không hạt nào được cho đi qua" KHÔNG có nghĩa là không hạt nào tới
     cuối băng. Lệnh kết
     thúc ở trạng thái "unconfirmed" (khối bỏ phát vì solenoid bận, lệnh hết hạn, phiên dừng giữa chừng) không có
     xác nhận đã đánh: câu nói thêm có bao nhiêu lệnh như vậy."""
-    hit = dict.fromkeys("URDX", 0)
-    passed = dict.fromkeys("URDX", 0)
+    hit = dict.fromkeys(config.ROUTES, 0)
+    passed = dict.fromkeys(config.ROUTES, 0)
     unconfirmed = 0
     for route, delivery, n in rows:
         if route in hit and delivery == "block2_ACT":
@@ -148,18 +172,18 @@ def session_plan_text(rows):
             passed[route] += n
         elif delivery == "unconfirmed":
             unconfirmed += n
-    red_passed, other_passed = passed["R"], passed["D"] + passed["X"]
+    red_passed, other_passed = passed["R"], passed["D"] + passed["V"] + passed["X"]
     if red_passed and other_passed:
         return ""
     if red_passed:
         return (
-            f"Phiên này chạy kế hoạch D: khối 2 đã đánh {hit['D'] + hit['X'] + hit['U']} hạt (lỗi, chưa chắc, "
-            f"chưa chín sót ở khối 1); {red_passed} hạt chín chạy tới cuối băng."
+            f"Phiên này chạy kế hoạch D: khối 2 đã đánh {hit['D'] + hit['V'] + hit['X'] + hit['U']} hạt (không đạt, "
+            f"vật khác, chưa chín sót ở khối 1); {red_passed} hạt chín chạy tới cuối băng."
         )
     if other_passed:
         return (
             f"Phiên này chạy kế hoạch R: khối 2 CHỈ đánh hạt chín ({hit['R']} hạt); "
-            f"{other_passed} hạt lỗi và chưa chắc chạy tới cuối băng."
+            f"{other_passed} hạt không đạt hoặc vật khác chạy tới cuối băng."
         )
     total = sum(hit.values())
     if not total:
@@ -402,9 +426,9 @@ class MainWindow(QMainWindow):
         self.summary.setWordWrap(True)
         self.summary.setStyleSheet("font-size:17px;font-weight:bold;padding:10px;")
         right.addWidget(self.summary)
-        # Máy ba ngả: cột = ba thùng (khối 1, cuối băng, khối 2) và tổng (xem shown_counts). Hàng cuối (chỗ của làn 4
-        # cũ) cộng cả phiên: tổng chưa chín, tổng chín, tổng lỗi + chưa chắc.
-        self.stats_table = self._table(["Chưa chín", "Chín", "Lỗi + chưa chắc", "Tổng"], config.NUM_LANES + 1)
+        # Máy ba ngả: cột theo thứ tự thùng dọc băng (khối 1: chưa chín; khối 2: không đạt, vật khác; cuối băng:
+        # chín) và tổng (xem shown_counts). Hàng cuối (chỗ của làn 4 cũ) cộng cả phiên.
+        self.stats_table = self._table(list(SHOWN_LABELS) + ["Tổng"], config.NUM_LANES + 1)
         self.stats_table.setVerticalHeaderLabels([f"Làn {i}" for i in range(1, config.NUM_LANES + 1)] + ["Tổng"])
         self.stats_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.ResizeToContents
@@ -518,7 +542,7 @@ class MainWindow(QMainWindow):
         self.apply_btn.clicked.connect(self.apply_config)
         layout.addWidget(self.apply_btn)
         tip = QLabel(
-            "CHỜ tính từ lúc cảm biến đúng khối phát hiện hạt. Đánh sớm → tăng CHỜ; đánh trễ → giảm CHỜ.\nKhối 1 đánh hạt chưa chín (xanh/vàng). Khối 2 đánh hạt lỗi (nâu/đen), hạt AI chưa chắc và mọi vật đi qua cảm biến của nó mà không có lệnh, kể cả bàn tay: không đưa tay vào băng khi phiên đang chạy. Hạt chín chạy tới cuối băng."
+            "CHỜ tính từ lúc cảm biến đúng khối phát hiện hạt. Đánh sớm → tăng CHỜ; đánh trễ → giảm CHỜ.\nKhối 1 đánh quả chưa chín (xanh đến vàng). Khối 2 đánh quả không đạt (nâu, đen/khô, hư, quả AI chưa chắc), vật khác (không phải quả cà phê) và mọi vật đi qua cảm biến của nó mà không có lệnh, kể cả bàn tay: không đưa tay vào băng khi phiên đang chạy. Quả chín (đỏ tươi đến đỏ sẫm) chạy tới cuối băng."
         )
         tip.setWordWrap(True)
         layout.addWidget(tip)
@@ -547,9 +571,7 @@ class MainWindow(QMainWindow):
                 "Tên phiên",
                 "Bắt đầu",
                 "Chế độ",
-                "Chưa chín",
-                "Chín",
-                "Lỗi + chưa chắc",
+                *SHOWN_LABELS,
                 "Tổng",
                 "Trạng thái",
             ],
@@ -566,9 +588,10 @@ class MainWindow(QMainWindow):
         self.detail.setWordWrap(True)
         layout.addWidget(self.detail)
         self.history_note = QLabel(
-            "Chưa chín = xanh/vàng (khối 1); chín = đỏ (cuối băng); lỗi + chưa chắc = nâu/đen và AI chưa chắc "
-            "(khối 2). File CSV vẫn ghi riêng từng hạt ở cột route: U = xanh/vàng, R = đỏ, D = nâu/đen (lỗi), "
-            "X = chưa chắc.\n"
+            "Chưa chín = quả xanh đến vàng (khối 1); không đạt = quả nâu, đen/khô, hư và quả AI chưa chắc, vật khác = "
+            "vật không phải quả cà phê (cả hai ở khối 2); chín = quả đỏ tươi đến đỏ sẫm (cuối băng). File CSV ghi riêng "
+            "từng hạt ở cột route: U = chưa chín, R = chín, D = không đạt, X = chưa chắc, V = vật khác (cột route_label "
+            "ghi tên nhóm).\n"
             "Số đếm là theo nhóm AI tại vạch camera, không theo thùng: phiên chạy bằng firmware kế hoạch khác (T, R) "
             "thì hạt rơi vào thùng khác; chọn phiên để xem khối 2 đã đánh gì."
         )
@@ -948,9 +971,13 @@ class MainWindow(QMainWindow):
                     "SELECT route FROM items WHERE session_id=? AND seq=?", (self.session_id, seq)
                 ).fetchone()
                 if row is not None:
+                    # Nhóm mà bo đã nhận có thể khác nhóm đã lưu: vật khác (V) đi xuống bo thành D.
+                    route = row["route"]
+                    board = config.BOARD_ROUTE.get(route, route)
+                    named = route if board == route else f"{route} (gửi xuống ESP32 là {board})"
                     self._board_plan_seen(
-                        board_plan_from_event(row["route"], status),
-                        f"khối 2 trả lời {status[7:]} cho lệnh nhóm {row['route']}",
+                        board_plan_from_event(route, status),
+                        f"khối 2 trả lời {status[7:]} cho lệnh nhóm {named}",
                     )
             except Exception as e:
                 self.append_log("Không đối chiếu được kế hoạch của ESP32: " + str(e))
@@ -971,8 +998,10 @@ class MainWindow(QMainWindow):
             return
         try:
             self._show_board_plan(plan)
-            if plan == "D":
-                self.append_log(f"ESP32 chạy kế hoạch D: KHỐI 2 ĐÁNH LỖI + CHƯA CHẮC, khớp với màn hình ({why}).")
+            if plan == SCREEN_PLAN:
+                self.append_log(
+                    f"ESP32 chạy kế hoạch D: KHỐI 2 ĐÁNH KHÔNG ĐẠT + VẬT KHÁC, khớp với màn hình ({why})."
+                )
                 return
             self.append_log(OTHER_PLAN_LOG[plan].format(why=why))
         except Exception as e:
@@ -980,23 +1009,26 @@ class MainWindow(QMainWindow):
 
     def _update_stats(self):
         stats = self.store.stats(self.session_id)
-        totals = {r: sum(l[r] for l in stats.values()) for r in "UDRX"}
+        totals = {r: sum(l.get(r, 0) for l in stats.values()) for r in config.ROUTES}
         for lane, row in stats.items():
             if lane > config.NUM_LANES:
                 continue
             for c, value in enumerate(shown_counts(row)):
                 self.stats_table.setItem(lane - 1, c, QTableWidgetItem(str(value)))
-        unripe, ripe, rejected, total = shown_counts(totals)
-        for c, value in enumerate((unripe, ripe, rejected, total)):
+        counts = shown_counts(totals)
+        for c, value in enumerate(counts):
             item = QTableWidgetItem(str(value))
             font = item.font()
             font.setBold(True)
             item.setFont(font)
             self.stats_table.setItem(config.NUM_LANES, c, item)
+        total = counts[-1]
         pct = lambda n: f"{n/total:.1%}" if total else "0%"
         self.summary.setText(
-            f"Tổng: {total}\nChưa chín: {unripe} ({pct(unripe)})\nChín: {ripe} ({pct(ripe)})\n"
-            f"Lỗi + chưa chắc: {rejected} ({pct(rejected)})"
+            f"Tổng: {total}\n"
+            + "\n".join(
+                f"{label}: {n} ({pct(n)})" for label, n in zip(SHOWN_LABELS, counts)
+            )
         )
 
     def on_frame_ready(self, frame):
@@ -1057,9 +1089,9 @@ class MainWindow(QMainWindow):
         )
         self.history.setRowCount(len(rows))
         for r, row in enumerate(rows):
-            unripe, ripe, rejected, _ = shown_counts(
-                {"U": row["unripe"], "R": row["ripe"], "D": row["rejected"], "X": row["uncertain"]}
-            )
+            counts = shown_counts(
+                {"U": row["unripe"], "R": row["ripe"], "D": row["rejected"], "V": row["other"], "X": row["uncertain"]}
+            )[:-1]
             values = [
                 row["id"],
                 row["name"],
@@ -1067,9 +1099,7 @@ class MainWindow(QMainWindow):
                 {"PREVIEW": "Xem AI", "HARDWARE": "Chạy máy"}.get(
                     row["mode"], row["mode"]
                 ),
-                unripe,
-                ripe,
-                rejected,
+                *counts,
                 row["total"],
                 {
                     "RUNNING": "Đang chạy",
@@ -1096,7 +1126,8 @@ class MainWindow(QMainWindow):
             return
         stats = self.store.stats(session)
         text = " | ".join(
-            f"Làn {lane}: chưa chín {row['U']}, chín {row['R']}, lỗi + chưa chắc {row['D']+row['X']}"
+            f"Làn {lane}: "
+            + ", ".join(f"{label.lower()} {n}" for label, n in zip(SHOWN_LABELS, shown_counts(row)))
             for lane, row in stats.items()
         )
         # Số đếm ở trên là theo nhóm AI. Thêm một câu nói khối 2 ĐÃ LÀM GÌ trong phiên đó (đọc từ trạng thái lệnh đã
@@ -1128,7 +1159,7 @@ class MainWindow(QMainWindow):
         try:
             count = self.store.export_csv(session, path)
             QMessageBox.information(
-                self, "Đã xuất", f"Đã xuất {count} hạt. CSV có trạng thái lệnh ESP32."
+                self, "Đã xuất", f"Đã xuất {count} hạt. CSV có trạng thái lệnh ESP32 và tên nhóm (cột route_label)."
             )
             return
         except Exception as e:

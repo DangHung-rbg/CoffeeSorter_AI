@@ -1,5 +1,6 @@
-"""Ba làn song song; khối 1 tách chưa chín (xanh/vàng), khối 2 tách hạt lỗi (nâu/đen) và hạt AI chưa chắc; hạt chín
-chạy tới cuối băng."""
+"""Ba làn song song; khối 1 tách quả chưa chín (xanh đến vàng), khối 2 tách quả không đạt (kể cả quả AI chưa chắc)
+và vật khác (không phải quả cà phê); quả chín (đỏ tươi đến đỏ sẫm) chạy tới cuối băng (kế hoạch 'D' của firmware 3
+làn, chốt 30/10/2026)."""
 
 from pathlib import Path
 
@@ -10,9 +11,15 @@ DB_PATH = DATA_DIR / "coffee_sorter.sqlite3"
 NUM_LANES = 3
 COLORS = ("green", "yellow", "red", "brown", "black")
 COLOR_LABELS = dict(zip(COLORS, ("Xanh", "Vàng", "Đỏ", "Nâu", "Đen")))
-# Tên bốn nhóm (cột route) đã lưu: U rời băng ở khối 1; D và X rời băng ở khối 2; R chạy tới cuối băng.
-# Màn hình đếm D + X chung vào "Lỗi + chưa chắc" (gui.shown_counts); SQLite và CSV vẫn giữ riêng bốn nhóm.
-GROUP_LABELS = {"U": "Xanh/vàng", "R": "Đỏ", "D": "Lỗi", "X": "Chưa chắc"}
+# Năm nhóm (cột route) mà app lưu. Chủ máy (30/10/2026, chiều) quay lại ba nhóm như cũ, "chín, chưa chín với không đạt",
+# và giữ thêm cột vật khác: D = không đạt (classifier đang dùng học nhóm này từ quả khô), X = AI chưa đủ chắc sau biểu
+# quyết, được tính là không đạt; V = vật khác, chỉ có khi classifier có nhóm V (classifier 4 nhóm). U rời băng ở khối 1;
+# D, V và X rời băng ở khối 2; R chạy tới cuối băng (kế hoạch 'D'). Màn hình gộp D và X vào cột "Không đạt" (gui.py).
+ROUTES = ("U", "R", "D", "V", "X")
+GROUP_LABELS = {"U": "Chưa chín", "R": "Chín", "D": "Không đạt", "V": "Vật khác", "X": "Chưa chắc"}
+# Nhóm ghi trong lệnh ITEM gửi ESP32. Giao thức COFFEE3 chỉ có U, D, R, X và KHÔNG đổi: vật khác (V) được gửi thành D,
+# nên khối 2 đánh nó như quả không đạt. App vẫn lưu, đếm và hiển thị V riêng.
+BOARD_ROUTE = {"U": "U", "R": "R", "D": "D", "V": "D", "X": "X"}
 COLOR_BGR = {
     "green": (0, 200, 0),
     "yellow": (0, 220, 220),
@@ -20,15 +27,21 @@ COLOR_BGR = {
     "brown": (70, 110, 170),
     "black": (160, 160, 160),
 }
-# Classifier 3 nhóm (coffee-v3) chỉ cho ba nhóm theo thứ tự này: U = chưa chín, R = chín, D = lỗi. Nó không cho
+# Classifier 3 nhóm (coffee-v3) chỉ cho ba nhóm theo thứ tự này: U = chưa chín, R = chín, D = khô. Nó không cho
 # màu, nên mỗi nhóm được ghi vào ô của MỘT màu thuộc nhóm đó trong vectơ 5 màu mà phần còn lại của app dùng (ô
 # vàng và ô đen luôn bằng 0): điểm của từng nhóm giữ nguyên, và cột color đã lưu chỉ còn là tên thay cho nhóm.
 GROUPS = ("U", "R", "D")
-GROUP_SLOT = {"U": "green", "R": "red", "D": "brown"}
-COLOR_GROUP = {"green": "U", "yellow": "U", "red": "R", "brown": "D", "black": "D"}
+# Classifier 4 nhóm cho bốn nhóm theo thứ tự này: U = chưa chín, R = chín, D = khô, V = vật khác. Vectơ xác suất của
+# nó giữ nguyên bốn đầu ra (không đổi sang vectơ 5 màu), và domain.route_from_probabilities được gọi với groups =
+# FOUR_GROUPS: V là một nhóm riêng khi biểu quyết. Cột color đã lưu là tên thay cho nhóm: green, red, brown, other.
+FOUR_GROUPS = ("U", "R", "D", "V")
+GROUP_SLOT = {"U": "green", "R": "red", "D": "brown", "V": "other"}
+COLOR_GROUP = {"green": "U", "yellow": "U", "red": "R", "brown": "D", "black": "D", "other": "V"}
 # Tên nhóm và màu khung vẽ lên ảnh AI khi classifier chỉ biết nhóm (chữ của OpenCV không có dấu tiếng Việt).
-GROUP_NAMES = {"U": "chua-chin", "R": "chin", "D": "kho"}
-GROUP_BGR = {"U": (0, 210, 140), "R": (0, 0, 240), "D": (70, 110, 170)}
+GROUP_NAMES = {"U": "chua-chin", "R": "chin", "D": "khong-dat", "V": "vat-khac"}
+GROUP_BGR = {"U": (0, 210, 140), "R": (0, 0, 240), "D": (70, 110, 170), "V": (200, 0, 200)}
+# Tên nhóm của app (route) viết trên ảnh AI, không dấu: X = "chua-chac" (AI chưa đủ chắc, tính là không đạt).
+ROUTE_TAGS = {**GROUP_NAMES, "X": "chua-chac"}
 # Chân của 6 kênh theo thứ tự K1L1, K1L2, K1L3, K2L1, K2L2, K2L3 (firmware 3 làn); chỉ để hiển thị.
 SENSOR_PINS = (27, 32, 33, 34, 35, 36)
 MOSFET_PINS = (26, 18, 19, 21, 22, 16)

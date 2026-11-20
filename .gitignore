@@ -12,3 +12,7 @@ data/settings.json
 data/decisions/
 data/decisions_shadow.json
 .env
+
+firmware/_luu_tru/
+*.tmp
+

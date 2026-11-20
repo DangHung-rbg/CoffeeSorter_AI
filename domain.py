@@ -8,13 +8,30 @@ import config
 
 
 def route_from_probabilities(
-    probabilities, observations=3, minimum=3, threshold=0.70, margin=0.15
+    probabilities, observations=3, minimum=3, threshold=0.70, margin=0.15, groups=None
 ):
+    """(nhóm của app, color ghi lại, điểm của nhóm dẫn đầu) từ phiếu cộng dồn của một hạt.
+
+    groups=None (classifier 5 màu và classifier 3 nhóm, như trước nay): vectơ 5 màu theo config.COLORS; điểm nhóm U =
+    xanh + vàng, R = đỏ, D = nâu + đen; color là màu cao nhất trong nhóm (hoặc trong cả năm màu nếu là X).
+    groups=config.FOUR_GROUPS (classifier 4 nhóm): vectơ 4 nhóm U, R, D, V; mỗi ô là điểm của đúng một nhóm, V (vật
+    khác) là một nhóm riêng; color là tên thay cho nhóm dẫn đầu (config.GROUP_SLOT).
+    Cả hai cách: nhóm dẫn đầu thắng khi có đủ số lần quan sát, điểm tới ngưỡng và cách nhóm thứ hai đủ xa; không thì X.
+    """
     p = np.asarray(probabilities, dtype=float)
-    if p.shape != (5,) or not np.isfinite(p).all() or (p < 0).any() or p.sum() <= 0:
-        raise ValueError("Xác suất phải có đúng 5 màu hợp lệ")
-    p = p / p.sum()
-    scores = {"U": float(p[0] + p[1]), "R": float(p[2]), "D": float(p[3] + p[4])}
+    if groups is not None:
+        groups = tuple(groups)
+        if groups != config.FOUR_GROUPS:
+            raise ValueError(f"Nhóm của vectơ xác suất phải là {', '.join(config.FOUR_GROUPS)}; nhận {groups}")
+        if p.shape != (len(groups),) or not np.isfinite(p).all() or (p < 0).any() or p.sum() <= 0:
+            raise ValueError(f"Xác suất phải có đúng {len(groups)} nhóm hợp lệ")
+        p = p / p.sum()
+        scores = {group: float(value) for group, value in zip(groups, p)}
+    else:
+        if p.shape != (5,) or not np.isfinite(p).all() or (p < 0).any() or p.sum() <= 0:
+            raise ValueError("Xác suất phải có đúng 5 màu hợp lệ")
+        p = p / p.sum()
+        scores = {"U": float(p[0] + p[1]), "R": float(p[2]), "D": float(p[3] + p[4])}
     ranked = sorted(scores, key=scores.get, reverse=True)
     best = ranked[0]
     certain = (
@@ -23,21 +40,25 @@ def route_from_probabilities(
         and scores[best] - scores[ranked[1]] >= margin
     )
     route = best if certain else "X"
+    if groups is not None:
+        return route, config.GROUP_SLOT[best], scores[best]
     members = {"U": [0, 1], "R": [2], "D": [3, 4]}.get(route, list(range(5)))
     color = config.COLORS[max(members, key=lambda i: p[i])]
     return route, color, scores[best]
 
 
 def item_command(session, sequence, lane, route):
+    """Lệnh ITEM cho ESP32. Giao thức COFFEE3 chỉ nhận U, D, R, X; nhóm V (vật khác) của app đi xuống bo thành D
+    (config.BOARD_ROUTE: khối 2 đánh nó như quả khô)."""
+    board = config.BOARD_ROUTE.get(route) if isinstance(route, str) else None
     if (
         not 0 < session < 2**32
         or not 0 < sequence < 2**32
         or lane not in range(1, config.NUM_LANES + 1)
-        or route not in "UDRX"
-        or len(route) != 1
+        or board is None
     ):
         raise ValueError("Lệnh phân loại không hợp lệ")
-    return f"<ITEM:{session}:{sequence}:{lane}:{route}>"
+    return f"<ITEM:{session}:{sequence}:{lane}:{board}>"
 
 
 def iou(a, b):
@@ -73,6 +94,8 @@ class Track:
     crossed: bool = False
 
     def vote(self, p):
+        """Phiếu cộng dồn (trung bình trượt), giữ đúng cỡ vectơ của classifier: 5 màu, hoặc 4 nhóm U, R, D, V (ô V
+        là vật khác, cộng dồn riêng như mọi nhóm khác)."""
         p = np.asarray(p, dtype=float)
         self.probabilities = (
             p if self.probabilities is None else 0.5 * p + 0.5 * self.probabilities

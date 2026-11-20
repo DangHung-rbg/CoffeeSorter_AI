@@ -43,14 +43,21 @@ def lane_regions(settings, w, h):
 def shown_class(color, groups_only=False):
     """Chữ và màu khung vẽ lên ảnh AI cho một hạt mà đường xử lý đang gọi là `color`.
 
-    Classifier 5 màu: tên màu và màu của nó, như trước nay. Classifier 3 nhóm (groups_only) không cho màu; `color`
-    lúc đó chỉ là ô thay cho nhóm (config.GROUP_SLOT), nên vẽ tên nhóm và màu của nhóm, không vẽ một màu mà model
-    chưa hề đoán.
+    Classifier 5 màu: tên màu và màu của nó, như trước nay. Classifier 3 nhóm và 4 nhóm (groups_only) không cho màu;
+    `color` lúc đó chỉ là tên thay cho nhóm (config.GROUP_SLOT), nên vẽ tên nhóm và màu của nhóm, không vẽ một màu mà
+    model chưa hề đoán.
     """
     if not groups_only:
         return color, config.COLOR_BGR[color]
     group = config.COLOR_GROUP[color]
     return config.GROUP_NAMES[group], config.GROUP_BGR[group]
+
+
+def shown_label(route, name):
+    """Chữ nhóm trên ảnh AI: tên nhóm của app (config.ROUTE_TAGS, X = "loi"), kèm trong ngoặc điều model thấy (màu,
+    hoặc nhóm dẫn đầu của hạt lỗi) khi nó nói thêm được điều gì."""
+    tag = config.ROUTE_TAGS[route]
+    return tag if name == tag else f"{tag} ({name})"
 
 
 def draw_guides(out, settings):
@@ -85,12 +92,21 @@ class FramePipeline:
         # được chép crop ở mỗi khung; event ITEM được đưa cho nó ở nơi gọi process (decisions_shadow.observe_events).
         self.observer = observer
         self.observer_errors = 0
-        # Classifier 3 nhóm (ai_engine.CoffeeAI.groups_only): ảnh AI ghi tên nhóm thay cho tên màu.
-        self.groups_only = getattr(ai, "groups_only", False) is True
+        # Classifier 4 nhóm (ai_engine.CoffeeAI.groups = U, R, D, V): phiếu là vectơ 4 nhóm, biểu quyết theo nhóm (V là
+        # một nhóm riêng). Mọi AI khác (5 màu, 3 nhóm, AI giả của test) dùng vectơ 5 màu như trước nay.
+        groups = getattr(ai, "groups", None)
+        self.groups = (
+            config.FOUR_GROUPS if isinstance(groups, (tuple, list)) and tuple(groups) == config.FOUR_GROUPS else None
+        )
+        # Classifier 3 nhóm và 4 nhóm (ai_engine.CoffeeAI.groups_only): ảnh AI ghi tên nhóm thay cho tên màu.
+        self.groups_only = getattr(ai, "groups_only", False) is True or self.groups is not None
         # Hạt qua vạch mà chưa có phiếu nào được chia đều cho năm màu, như trước nay; với classifier 3 nhóm thì chia
-        # đều cho ba ô của ba nhóm, để ô vàng và ô đen của model đó luôn bằng 0. Cả hai cách đều ra "chưa chắc".
+        # đều cho ba ô của ba nhóm, để ô vàng và ô đen của model đó luôn bằng 0; với classifier 4 nhóm thì chia đều
+        # cho bốn nhóm. Cách nào cũng ra "lỗi" (X).
         self.no_vote = np.ones(5) / 5
-        if self.groups_only:
+        if self.groups is not None:
+            self.no_vote = np.ones(len(self.groups)) / len(self.groups)
+        elif self.groups_only:
             self.no_vote = np.zeros(5)
             self.no_vote[[config.COLORS.index(config.GROUP_SLOT[group]) for group in config.GROUPS]] = 1 / 3
         # "v1" giữ nguyên tracker cũ để chủ máy quay về được; mọi giá trị khác dùng tracker v2.
@@ -213,6 +229,7 @@ class FramePipeline:
                 self.settings["min_observations"],
                 self.settings["group_conf"],
                 self.settings["group_margin"],
+                groups=self.groups,
             )
             t.processed = True
             self.sequence += 1
@@ -247,13 +264,14 @@ class FramePipeline:
                 self.settings["min_observations"],
                 self.settings["group_conf"],
                 self.settings["group_margin"],
+                groups=self.groups,
             )
             x1, y1, x2, y2 = [int(v) for v in t.bbox]
             name, bgr = shown_class(color, self.groups_only)
             cv2.rectangle(out, (x1, y1), (x2, y2), bgr, 2)
             cv2.putText(
                 out,
-                f"L{t.lane} #{t.id} {name} {route} {confidence:.0%}",
+                f"L{t.lane} #{t.id} {shown_label(route, name)} {confidence:.0%}",
                 (x1, max(18, y1 - 6)),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.5,

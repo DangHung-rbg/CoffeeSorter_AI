@@ -1,4 +1,4 @@
-"""Hai model ONNX: YOLO11n phát hiện + EfficientNet phân loại (5 màu coffee-v2, hoặc 3 nhóm U, R, D)."""
+"""Hai model ONNX: YOLO11n phát hiện + EfficientNet phân loại (5 màu coffee-v2, 3 nhóm U, R, D hoặc 4 nhóm U, R, D, V)."""
 
 import json
 import unicodedata
@@ -11,19 +11,23 @@ import config
 
 # Trên GPU, mỗi kích thước lô mới tốn ~40 ms khởi tạo, nên classifier luôn chạy lô cố định.
 GPU_BATCH = 8
-# Tên lớp được nhận trong metadata class_names của classifier 3 nhóm, sau khi bỏ dấu, chữ hoa và gạch nối.
+# Tên lớp được nhận trong metadata class_names của classifier 3 nhóm và 4 nhóm, sau khi bỏ dấu, chữ hoa và gạch nối.
 GROUP_ALIASES = {
     "u": "U", "unripe": "U", "chuachin": "U",
     "r": "R", "ripe": "R", "chin": "R",
-    "d": "D", "dry": "D", "kho": "D",
+    "d": "D", "dry": "D", "kho": "D", "khongdat": "D", "reject": "D",
+    "v": "V", "other": "V", "foreign": "V", "notcoffee": "V", "vatkhac": "V", "vatla": "V",
 }
+THREE_GROUPS_TEXT = "U, R, D (chưa chín, chín, khô)"
+FOUR_GROUPS_TEXT = "U, R, D, V (chưa chín, chín, khô, vật khác)"
 # Ô của ba nhóm trong vectơ 5 màu (xem config.GROUP_SLOT): U vào ô green, R vào ô red, D vào ô brown.
 GROUP_COLUMNS = [config.COLORS.index(config.GROUP_SLOT[group]) for group in config.GROUPS]
 
 
 def _plain(name):
-    """Tên lớp viết thường, không dấu, chỉ còn chữ và số: "Chưa chín" và "chua-chin" đều thành "chuachin"."""
-    text = unicodedata.normalize("NFD", str(name)).lower()
+    """Tên lớp viết thường, không dấu, chỉ còn chữ và số: "Chưa chín" và "chua-chin" đều thành "chuachin"; chữ đ
+    thành d ("Không đạt" thành "khongdat")."""
+    text = unicodedata.normalize("NFD", str(name)).lower().replace("đ", "d")
     return "".join(letter for letter in text if letter.isascii() and letter.isalnum())
 
 
@@ -31,10 +35,12 @@ def classifier_layout(output_shape, metadata):
     """Classifier có mấy đầu ra và chúng là gì: (số đầu ra, tên lớp theo thứ tự đầu ra, file có ghi tên lớp không).
 
     Số đầu ra lấy từ cỡ đầu ra [N, số lớp] của file; file không ghi con số đó thì lấy số tên trong metadata
-    class_names. App dùng được hai loại:
+    class_names. App dùng được ba loại:
       - 5 đầu ra: năm màu, metadata class_names phải ghi đúng config.COLORS (như trước nay);
       - 3 đầu ra: ba nhóm theo thứ tự config.GROUPS (U, R, D). Có metadata class_names thì nó phải ghi đúng ba nhóm
-        đó theo đúng thứ tự (xem GROUP_ALIASES); không có thì thứ tự U, R, D được tin theo lời người đưa file.
+        đó theo đúng thứ tự (xem GROUP_ALIASES); không có thì thứ tự U, R, D được tin theo lời người đưa file;
+      - 4 đầu ra: bốn nhóm theo thứ tự config.FOUR_GROUPS (U, R, D, V). Metadata class_names BẮT BUỘC và phải ghi đúng
+        bốn nhóm đó theo đúng thứ tự (một file 4 đầu ra không ghi tên lớp có thể là bốn màu, nên không đoán).
     Loại nào khác bị từ chối bằng ValueError.
     """
     raw = metadata.get("class_names")
@@ -64,13 +70,21 @@ def classifier_layout(output_shape, metadata):
             return count, config.GROUPS, False
         if tuple(GROUP_ALIASES.get(_plain(name)) for name in names) != config.GROUPS:
             raise ValueError(
-                "Classifier 3 đầu ra phải là ba nhóm theo đúng thứ tự U, R, D (chưa chín, chín, khô); "
+                f"Classifier 3 đầu ra phải là ba nhóm theo đúng thứ tự {THREE_GROUPS_TEXT}; "
                 f"metadata class_names của file ghi {names}"
             )
         return count, config.GROUPS, True
+    if count == len(config.FOUR_GROUPS):
+        if names is None or tuple(GROUP_ALIASES.get(_plain(name)) for name in names) != config.FOUR_GROUPS:
+            raise ValueError(
+                f"Classifier 4 đầu ra phải ghi metadata class_names là bốn nhóm theo đúng thứ tự {FOUR_GROUPS_TEXT}; "
+                f"file ghi {names if names is not None else 'không có class_names'}"
+            )
+        return count, config.FOUR_GROUPS, True
     raise ValueError(
         f"Classifier có {count} đầu ra; app chỉ dùng được classifier 5 đầu ra (5 màu: "
-        f"{', '.join(config.COLORS)}) hoặc 3 đầu ra (3 nhóm theo thứ tự U, R, D: chưa chín, chín, khô)"
+        f"{', '.join(config.COLORS)}), 3 đầu ra (3 nhóm theo thứ tự U, R, D: chưa chín, chín, khô) hoặc 4 đầu ra "
+        "(4 nhóm theo thứ tự U, R, D, V: chưa chín, chín, khô, vật khác)"
     )
 
 
@@ -115,12 +129,14 @@ class CoffeeAI:
             or ci.shape[1] != 3
         ):
             raise ValueError("Model phải có đầu vào NCHW RGB float32")
-        # 5 đầu ra (5 màu) chạy như trước nay; 3 đầu ra (3 nhóm U, R, D) được đổi sang vectơ 5 màu trong classify.
+        # 5 đầu ra (5 màu) chạy như trước nay; 3 đầu ra (3 nhóm U, R, D) được đổi sang vectơ 5 màu trong classify;
+        # 4 đầu ra (4 nhóm U, R, D, V) giữ nguyên vectơ 4 nhóm, và `groups` báo cho đường xử lý biết điều đó.
         self.classifier_outputs, self.class_names, self.class_names_declared = classifier_layout(
             self.classifier.get_outputs()[0].shape,
             self.classifier.get_modelmeta().custom_metadata_map,
         )
-        self.groups_only = self.class_names == config.GROUPS
+        self.groups_only = self.class_names in (config.GROUPS, config.FOUR_GROUPS)
+        self.groups = config.FOUR_GROUPS if self.class_names == config.FOUR_GROUPS else None
         shape = self.detector.get_outputs()[0].shape
         if len(shape) != 3 or shape[1] != 5:
             raise ValueError(f"Cần YOLO coffee 1 lớp [1,5,N]; nhận {shape}")
@@ -145,9 +161,15 @@ class CoffeeAI:
         """Một dòng cho nhật ký của app: classifier đang dùng biết gì."""
         if not self.groups_only:
             return "Classifier 5 màu: xanh, vàng, đỏ, nâu, đen."
+        if self.groups is not None:
+            return (
+                "Classifier 4 nhóm: chưa chín, chín, khô, vật khác. Model không cho màu: nhãn trên ảnh AI ghi tên "
+                "nhóm; cột color trong lịch sử và file CSV ghi green, red, brown, other thay cho bốn nhóm, cột "
+                "probabilities ghi bốn số theo thứ tự U, R, D, V. Vật khác được gửi xuống ESP32 như quả không đạt (khối 2)."
+            )
         note = (
-            "Classifier 3 nhóm: chưa chín, chín, khô. Model không phân biệt xanh với vàng, nâu với đen: nhãn trên "
-            "ảnh AI ghi tên nhóm; cột color trong lịch sử và file CSV ghi green, red, brown thay cho ba nhóm."
+            "Classifier 3 nhóm: chưa chín, chín, khô. Model không phân biệt xanh với vàng, nâu với đen: nhãn "
+            "trên ảnh AI ghi tên nhóm; cột color trong lịch sử và file CSV ghi green, red, brown thay cho ba nhóm."
         )
         if not self.class_names_declared:
             note += " File model không ghi tên lớp; app coi thứ tự đầu ra là chưa chín, chín, khô."
@@ -239,7 +261,8 @@ class CoffeeAI:
                 raise ValueError("Đầu ra classifier không hợp lệ")
             exp = np.exp(logits - logits.max(axis=1, keepdims=True))
             probabilities = exp / exp.sum(axis=1, keepdims=True)
-            if self.groups_only:
+            # Bốn nhóm U, R, D, V (self.groups): giữ nguyên bốn xác suất, đường xử lý biểu quyết theo nhóm.
+            if self.groups_only and self.groups is None:
                 # Ba nhóm U, R, D: xác suất của từng nhóm vào ô của màu thay cho nhóm đó (green, red, brown), ô
                 # yellow và black bằng 0. Tổng theo nhóm mà domain.route_from_probabilities tính ra vẫn đúng là ba
                 # số này, nên ngưỡng và khoảng cách giữa các nhóm không đổi.

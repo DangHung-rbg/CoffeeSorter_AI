@@ -1,4 +1,5 @@
-"""Classifier 5 màu và classifier 3 nhóm (U, R, D) trong app: nạp, đổi sang vectơ 5 màu, định tuyến, nhãn trên ảnh AI.
+"""Classifier 5 màu, classifier 3 nhóm (U, R, D) và classifier 4 nhóm (U, R, D, V) trong app: nạp, vectơ xác suất,
+định tuyến, nhãn trên ảnh AI.
 
 Mỗi test tự viết các file ONNX tí hon của nó (tests/tiny_onnx.py; không cần gói onnx) rồi nạp bằng đúng
 ai_engine.CoffeeAI của app, chạy trên CPU. Classifier giả tính
@@ -60,6 +61,13 @@ GROUP_BIAS = [0.0, 0.0, 0.0]
 COLOR_WEIGHT = [[0, 1, 2, 0, -1], [2, 1, 0, 0, -1], [0, 0, 0, 2, -1]]
 COLOR_BIAS = [0.0, 1.5, 0.0, 0.0, 0.25]
 SLOTS = [0, 2, 3]  # ô green, red, brown của vectơ 5 màu: nơi ba nhóm U, R, D được ghi vào
+# Classifier giả 4 nhóm, đầu ra theo thứ tự U, R, D, V: U đọc kênh lục, R đọc kênh đỏ, D đọc kênh lam, V (vật khác) đọc
+# đỏ + lục, nên mảnh vàng là vật khác.
+FOUR_WEIGHT = [[0, 2, 0, 1.5], [2, 0, 0, 1.5], [0, 0, 2, 0]]
+FOUR_BIAS = [0.0, 0.0, 0.0, 0.0]
+FOUR = ("U", "R", "D", "V")
+FOUR_REFUSAL = ("Classifier 4 đầu ra phải ghi metadata class_names là bốn nhóm theo đúng thứ tự U, R, D, V (chưa chín, "
+                "chín, khô, vật khác); file ghi ")
 
 
 def patch_colour(bgr, side=12):
@@ -183,6 +191,11 @@ class ModelCase(unittest.TestCase):
         options.setdefault("class_names", list(config.COLORS))
         return tiny_onnx.classifier(self.folder / name, COLOR_WEIGHT, COLOR_BIAS, size=SIZE, **options)
 
+    def four(self, name="bon-nhom.onnx", **options):
+        """File classifier 4 đầu ra; metadata class_names mặc định là U, R, D, V (đúng như model mới sẽ ghi)."""
+        options.setdefault("class_names", list(FOUR))
+        return tiny_onnx.classifier(self.folder / name, FOUR_WEIGHT, FOUR_BIAS, size=SIZE, **options)
+
     def cpu(self):
         """Từ đây model chỉ chạy trên CPU: kết quả không phụ thuộc máy thử có GPU hay không."""
         return patch.object(ai_engine.ort, "get_available_providers", return_value=["CPUExecutionProvider"])
@@ -204,29 +217,54 @@ class LayoutTests(unittest.TestCase):
             metadata["class_names"] = json.dumps(names)
         return ai_engine.classifier_layout(shape, metadata)
 
-    def test_five_colours_and_three_groups_are_the_only_layouts(self):
+    def test_five_colours_three_groups_and_four_groups_are_the_only_layouts(self):
         self.assertEqual(self.layout(["batch", 5], list(config.COLORS)), (5, config.COLORS, True))
         self.assertEqual(self.layout(["batch", 3], ["U", "R", "D"]), (3, ("U", "R", "D"), True))
         self.assertEqual(self.layout([8, 3], ["U", "R", "D"]), (3, ("U", "R", "D"), True))  # cỡ lô cố định
-        for count in (1, 2, 4, 6, 1000):
+        self.assertEqual(self.layout(["batch", 4], list(FOUR)), (4, FOUR, True))
+        self.assertEqual(self.layout([8, 4], list(FOUR)), (4, FOUR, True))
+        self.assertEqual(config.FOUR_GROUPS, FOUR)
+        for count in (1, 2, 6, 1000):
             with self.assertRaisesRegex(ValueError, f"Classifier có {count} đầu ra; app chỉ dùng được classifier 5 đầu ra"):
                 self.layout(["batch", count], ["a"] * count)
             with self.assertRaisesRegex(ValueError, f"Classifier có {count} đầu ra"):
                 self.layout(["batch", count])
 
     def test_three_group_names_must_say_u_r_d_in_that_order(self):
-        # Ba cách viết tên nhóm được nhận, không phân biệt hoa thường, dấu hay gạch nối.
+        # Các cách viết tên nhóm được nhận, không phân biệt hoa thường, dấu hay gạch nối. Nhóm D nhận cả tên khô, dry
+        # và tên "không đạt", reject (đặt ngày 29/10/2026).
         for names in (["u", "r", "d"], ["unripe", "ripe", "dry"], ["chua-chin", "chin", "kho"],
-                      ["Chưa chín", "Chín", "Khô"], ["chua_chin", "CHIN", "Kho"]):
+                      ["Chưa chín", "Chín", "Khô"], ["chua_chin", "CHIN", "Kho"], ["chua-chin", "chin", "khong-dat"],
+                      ["Chưa chín", "Chín", "Không đạt"], ["unripe", "ripe", "reject"]):
             self.assertEqual(self.layout(["batch", 3], names), (3, ("U", "R", "D"), True), names)
         # Thứ tự khác, lớp khác, thiếu hay thừa tên: từ chối, và câu báo nêu đúng những gì file ghi.
         for names in (["R", "U", "D"], ["U", "D", "R"], ["D", "R", "U"], ["chin", "chua-chin", "kho"],
                       ["green", "yellow", "red"], ["green", "red", "brown"], ["U", "R", "X"], ["U", "U", "D"],
-                      ["U", "R"], ["U", "R", "D", "X"], list(config.COLORS), []):
+                      ["U", "R"], ["U", "R", "D", "X"], ["U", "R", "V"], list(FOUR), list(config.COLORS), []):
             with self.assertRaises(ValueError) as refused:
                 self.layout(["batch", 3], names)
             self.assertIn("theo đúng thứ tự U, R, D (chưa chín, chín, khô)", str(refused.exception))
             self.assertIn(str(names), str(refused.exception))
+
+    def test_four_group_names_must_say_u_r_d_v_in_that_order(self):
+        # Cách viết nào của bốn nhóm cũng được nhận (như ba nhóm), miễn đúng thứ tự U, R, D, V.
+        for names in (list(FOUR), ["u", "r", "d", "v"], ["unripe", "ripe", "dry", "other"],
+                      ["chua-chin", "chin", "kho", "vat-khac"], ["Chưa chín", "Chín", "Khô", "Vật khác"],
+                      ["unripe", "ripe", "dry", "foreign"], ["U", "R", "D", "not-coffee"]):
+            self.assertEqual(self.layout(["batch", 4], names), (4, FOUR, True), names)
+        # Thứ tự khác, lớp khác (X là quyết định của app, không phải lớp của model), thiếu hay thừa tên: từ chối.
+        for names in (["U", "R", "V", "D"], ["V", "U", "R", "D"], ["R", "U", "D", "V"], ["U", "R", "D", "X"],
+                      ["green", "yellow", "red", "brown"], ["U", "U", "D", "V"], ["U", "R", "D"],
+                      ["U", "R", "D", "V", "X"], ["a", "b", "c", "d"], []):
+            with self.assertRaises(ValueError) as refused:
+                self.layout(["batch", 4], names)
+            self.assertEqual(str(refused.exception), FOUR_REFUSAL + str(names))
+
+    def test_four_outputs_without_class_names_are_refused_not_guessed(self):
+        # Một file 4 đầu ra không ghi tên lớp có thể là bốn màu: không đoán thứ tự như với ba nhóm.
+        with self.assertRaises(ValueError) as refused:
+            self.layout(["batch", 4])
+        self.assertEqual(str(refused.exception), FOUR_REFUSAL + "không có class_names")
 
     def test_three_outputs_without_class_names_are_taken_as_u_r_d_and_marked_as_undeclared(self):
         self.assertEqual(self.layout(["batch", 3]), (3, ("U", "R", "D"), False))
@@ -243,8 +281,11 @@ class LayoutTests(unittest.TestCase):
         for shape in (["batch", "classes"], ["batch", None], [], None):
             self.assertEqual(self.layout(shape, ["U", "R", "D"]), (3, ("U", "R", "D"), True), shape)
             self.assertEqual(self.layout(shape, list(config.COLORS)), (5, config.COLORS, True), shape)
-            with self.assertRaisesRegex(ValueError, "Classifier có 4 đầu ra"):
+            self.assertEqual(self.layout(shape, list(FOUR)), (4, FOUR, True), shape)
+            with self.assertRaisesRegex(ValueError, "Classifier 4 đầu ra phải ghi metadata class_names"):
                 self.layout(shape, ["a", "b", "c", "d"])
+            with self.assertRaisesRegex(ValueError, "Classifier có 6 đầu ra"):
+                self.layout(shape, ["a", "b", "c", "d", "e", "f"])
             with self.assertRaisesRegex(ValueError, "Không biết classifier có mấy đầu ra"):
                 self.layout(shape)
         # Cỡ đầu ra của file nói 3 mà metadata còn ghi năm màu (hoặc ngược lại): không đoán, từ chối.
@@ -305,7 +346,7 @@ class ThreeGroupTests(ModelCase):
             wide.vote(row)
             narrow = three if narrow is None else 0.5 * three + 0.5 * narrow
             self.assertEqual(wide.probabilities.tolist(), [narrow[0], 0.0, narrow[1], narrow[2], 0.0])
-        self.assertEqual(routes, set("URDX"))  # các mảnh thử đi qua đủ ba nhóm và cả "chưa chắc"
+        self.assertEqual(routes, set("URDX"))  # các mảnh thử đi qua đủ ba nhóm và cả "lỗi" (X)
 
     def test_fruit_run_through_the_app_pipeline_get_their_group_and_the_picture_names_groups_not_colours(self):
         ai = self.load(self.groups())
@@ -318,7 +359,8 @@ class ThreeGroupTests(ModelCase):
             self.assertEqual(item_command(1, event["seq"], event["lane"], event["route"]),
                              f"<ITEM:1:{event['seq']}:{event['lane']}:{event['route']}>")  # lệnh gửi ESP32 không đổi
         # Ảnh AI: tên nhóm, không có tên màu nào (model 3 nhóm chưa hề đoán màu).
-        self.assertEqual(texts, ["L1 #1 chua-chin U 100%", "L2 #2 kho D 100%", "L3 #3 chin R 100%", "L4 #4 kho X 47%"])
+        # Hạt chưa chắc (X) ghi "chua-chac" kèm nhóm dẫn đầu trong ngoặc.
+        self.assertEqual(texts, ["L1 #1 chua-chin 100%", "L2 #2 khong-dat 100%", "L3 #3 chin 100%", "L4 #4 chua-chac (khong-dat) 47%"])
         self.assertFalse({word for text in texts for word in text.split()} & set(config.COLORS))
         # Lịch sử và file CSV giữ nguyên dạng cũ: cột color chỉ còn green / red / brown thay cho nhóm.
         store = Store(self.folder / "lich-su.sqlite3")
@@ -326,8 +368,10 @@ class ThreeGroupTests(ModelCase):
         session = store.start_session("ba nhóm", "PREVIEW", {})
         for event in events:
             self.assertTrue(store.add_item(session, event))
-        self.assertEqual(store.stats(session), {1: {"U": 1, "D": 0, "R": 0, "X": 0}, 2: {"U": 0, "D": 1, "R": 0, "X": 0},
-                                                3: {"U": 0, "D": 0, "R": 1, "X": 0}, 4: {"U": 0, "D": 0, "R": 0, "X": 1}})
+        self.assertEqual(store.stats(session), {1: {"U": 1, "D": 0, "R": 0, "V": 0, "X": 0},
+                                                2: {"U": 0, "D": 1, "R": 0, "V": 0, "X": 0},
+                                                3: {"U": 0, "D": 0, "R": 1, "V": 0, "X": 0},
+                                                4: {"U": 0, "D": 0, "R": 0, "V": 0, "X": 1}})
         self.assertEqual(store.export_csv(session, self.folder / "phien.csv"), 4)
         with open(self.folder / "phien.csv", encoding="utf-8-sig", newline="") as handle:
             rows = list(csv.DictReader(handle))
@@ -337,13 +381,14 @@ class ThreeGroupTests(ModelCase):
 
     def test_label_on_the_picture_is_the_group_only_for_a_three_group_model(self):
         self.assertEqual([pipeline.shown_class(colour, True)[0] for colour in config.COLORS],
-                         ["chua-chin", "chua-chin", "chin", "kho", "kho"])
+                         ["chua-chin", "chua-chin", "chin", "khong-dat", "khong-dat"])
         self.assertEqual([pipeline.shown_class(colour, True)[1] for colour in ("green", "red", "brown")],
                          [config.GROUP_BGR[group] for group in "URD"])
         for colour in config.COLORS:
             self.assertEqual(pipeline.shown_class(colour), (colour, config.COLOR_BGR[colour]))
         # AI không nói mình là model 3 nhóm (AI giả của các test khác) thì ảnh AI vẫn ghi màu như trước nay.
         self.assertFalse(pipeline.FramePipeline(dict(config.DEFAULTS), object()).groups_only)
+        self.assertIsNone(pipeline.FramePipeline(dict(config.DEFAULTS), object()).groups)
         # Mỗi nhóm được ghi vào ô của một màu thuộc đúng nhóm đó.
         self.assertEqual([config.COLOR_GROUP[config.GROUP_SLOT[group]] for group in config.GROUPS], list(config.GROUPS))
 
@@ -364,7 +409,8 @@ class ThreeGroupTests(ModelCase):
                 return []
 
         found = {}
-        for name, ai in (("năm màu", Unseen()), ("ba nhóm", Unseen(groups_only=True))):
+        for name, ai in (("năm màu", Unseen()), ("ba nhóm", Unseen(groups_only=True)),
+                         ("bốn nhóm", Unseen(groups_only=True, groups=FOUR))):
             line = pipeline.FramePipeline(dict(config.DEFAULTS, trigger_fraction=0.5), ai)
             events = []
             for y in (10, 25, 45, 65, 80):
@@ -372,9 +418,10 @@ class ThreeGroupTests(ModelCase):
                 events += line.process(np.full((100, 400, 3), 40, np.uint8))[1]
             (event,) = events
             self.assertEqual((event["route"], event["observations"], event["lane"]), ("X", 0, 4), name)
-            found[name] = event["probabilities"]
-        self.assertEqual(found["năm màu"], [0.2] * 5)  # như trước nay
-        self.assertEqual(found["ba nhóm"], [1 / 3, 0.0, 1 / 3, 1 / 3, 0.0])
+            found[name] = (event["probabilities"], event["color"])
+        self.assertEqual(found["năm màu"], ([0.2] * 5, "green"))  # như trước nay
+        self.assertEqual(found["ba nhóm"], ([1 / 3, 0.0, 1 / 3, 1 / 3, 0.0], "green"))
+        self.assertEqual(found["bốn nhóm"], ([0.25] * 4, "green"))
 
     def test_fixed_batch_three_group_model_pads_the_batch_and_returns_one_row_per_crop(self):
         crops = noise_crops(6, seed=3)
@@ -419,6 +466,108 @@ class ThreeGroupTests(ModelCase):
             self.assertEqual((ai.class_names, ai.groups_only, ai.class_names_declared), (("U", "R", "D"), True, True))
 
 
+class FourGroupTests(ModelCase):
+    """Classifier 4 nhóm U, R, D, V: vectơ 4 nhóm giữ nguyên, V (vật khác) là một nhóm riêng khi biểu quyết, được lưu
+    và đếm riêng, nhưng đi xuống ESP32 thành D (khối 2)."""
+
+    def test_four_outputs_load_as_groups_u_r_d_v(self):
+        ai = self.load(self.four())
+        self.assertEqual((ai.classifier_outputs, ai.class_names, ai.groups_only, ai.groups), (4, FOUR, True, FOUR))
+        self.assertEqual((ai.class_names_declared, ai.classifier_size, ai.fixed_batch), (True, SIZE, None))
+        self.assertTrue(ai.classifier_note.startswith("Classifier 4 nhóm: chưa chín, chín, khô, vật khác."))
+        self.assertIn("Vật khác được gửi xuống ESP32 như quả không đạt (khối 2).", ai.classifier_note)
+        self.assertEqual(ai.classify([]), [])
+        # Classifier 3 nhóm và 5 màu không có nhóm V: đường xử lý của chúng vẫn dùng vectơ 5 màu.
+        self.assertIsNone(self.load(self.groups()).groups)
+        self.assertIsNone(self.load(self.colours()).groups)
+        for names in (["unripe", "ripe", "dry", "other"], ["Chưa chín", "Chín", "Khô", "Vật khác"]):
+            self.assertEqual(self.load(self.four(f"ten-{len(names[0])}.onnx", class_names=names)).groups, FOUR)
+
+    def test_probabilities_are_the_four_outputs_unchanged_and_v_is_its_own_route(self):
+        ai = self.load(self.four())
+        crops = [patch_colour(GREEN), patch_colour(RED), patch_colour(BLUE), patch_colour(YELLOW), patch_colour(GRAY),
+                 *noise_crops(9)]
+        rows = ai.classify(crops)
+        self.assertEqual(len(rows), len(crops))
+        for crop, row in zip(crops, rows):
+            self.assertEqual((row.shape, row.dtype), ((4,), np.float32))
+            np.testing.assert_allclose(row, softmax_by_hand(ai, crop, FOUR_WEIGHT, FOUR_BIAS), rtol=1e-4, atol=1e-7)
+        routed = [route_from_probabilities(row, observations=3, groups=FOUR) for row in rows[:5]]
+        self.assertEqual([(route, colour) for route, colour, _ in routed],
+                         [("U", "green"), ("R", "red"), ("D", "brown"), ("V", "other"), ("X", "brown")])
+        # Điểm của nhóm dẫn đầu là đúng xác suất của nhóm đó (không cộng ô nào vào ô nào).
+        for row, (route, _, confidence) in zip(rows, routed):
+            self.assertAlmostEqual(confidence, float(row.max()) / float(row.sum()), places=6)
+        # Vectơ 4 nhóm không bao giờ được đọc như vectơ 5 màu.
+        with self.assertRaises(ValueError):
+            route_from_probabilities(rows[0], observations=3)
+
+    def test_fixed_batch_four_group_model_pads_the_batch(self):
+        crops = noise_crops(6, seed=3)
+        expected = self.load(self.four()).classify(crops)
+        ai = self.load(self.four("bon-lo-4.onnx", batch=4))
+        ai.classifier = watch = Watch(ai.classifier)
+        rows = ai.classify(crops)
+        self.assertEqual(watch.batches, [4, 4])
+        for row, wanted in zip(rows, expected):
+            self.assertEqual(row.shape, (4,))
+            np.testing.assert_allclose(row, wanted, rtol=1e-6, atol=1e-8)
+
+    def test_other_objects_run_through_the_app_are_v_stored_apart_and_sent_to_the_board_as_d(self):
+        ai = self.load(self.four())
+        events, texts = run_scene(ai, (GREEN, BLUE, RED, YELLOW))
+        self.assertEqual([(e["lane"], e["route"], e["color"], e["observations"]) for e in events],
+                         [(1, "U", "green", 3), (2, "D", "brown", 3), (3, "R", "red", 3), (4, "V", "other", 3)])
+        for event in events:
+            self.assertEqual(len(event["probabilities"]), 4)
+            self.assertAlmostEqual(event["confidence"], max(event["probabilities"]), places=6)
+        # Lệnh gửi ESP32: giao thức không đổi, V đi xuống thành D.
+        self.assertEqual([item_command(1, e["seq"], e["lane"], e["route"]) for e in events],
+                         ["<ITEM:1:1:1:U>", "<ITEM:1:2:2:D>", "<ITEM:1:3:3:R>", "<ITEM:1:4:4:D>"])
+        # Ảnh AI: tên nhóm, kể cả vật khác.
+        self.assertEqual(texts, [f"L{e['lane']} #{e['track_id']} {config.ROUTE_TAGS[e['route']]} {e['confidence']:.0%}"
+                                 for e in events])
+        self.assertEqual([text.split()[2] for text in texts], ["chua-chin", "khong-dat", "chin", "vat-khac"])
+        self.assertEqual(pipeline.shown_class("other", True), ("vat-khac", config.GROUP_BGR["V"]))
+        # Lịch sử và file CSV: V riêng, không lẫn với D.
+        store = Store(self.folder / "lich-su.sqlite3")
+        self.addCleanup(store.close)
+        session = store.start_session("bốn nhóm", "PREVIEW", {})
+        for event in events:
+            self.assertTrue(store.add_item(session, event))
+        self.assertEqual({lane: (row["D"], row["V"]) for lane, row in store.stats(session).items()},
+                         {1: (0, 0), 2: (1, 0), 3: (0, 0), 4: (0, 1)})
+        self.assertEqual(store.export_csv(session, self.folder / "phien.csv"), 4)
+        with open(self.folder / "phien.csv", encoding="utf-8-sig", newline="") as handle:
+            rows = list(csv.DictReader(handle))
+        self.assertEqual([(row["route"], row["color"], row["route_label"]) for row in rows],
+                         [("U", "green", "Chưa chín"), ("D", "brown", "Không đạt"), ("R", "red", "Chín"),
+                          ("V", "other", "Vật khác")])
+        self.assertEqual([len(json.loads(row["probabilities"])) for row in rows], [4, 4, 4, 4])
+
+    def test_uncertain_other_object_is_error_with_the_leading_group_in_brackets(self):
+        # Vật khác chưa đủ chắc (ngưỡng cao hơn điểm của nó) là chưa chắc (X), ảnh AI ghi "chua-chac (vat-khac)".
+        ai = self.load(self.four())
+        spot = {"y": 10}
+        ai.detect = lambda frame: [((10, spot["y"], 30, spot["y"] + 20), 0.9)]
+        line = pipeline.FramePipeline(dict(config.DEFAULTS, trigger_fraction=0.5, group_conf=0.999), ai)
+        events, texts, draw = [], [], cv2.putText
+
+        def record(image, text, *args, **more):
+            texts.append(text)
+            return draw(image, text, *args, **more)
+
+        with patch.object(pipeline.cv2, "putText", record):
+            for y in (10, 25, 45, 65):
+                spot["y"] = y
+                texts.clear()
+                events += line.process(belt(y, (YELLOW,)))[1]
+        (event,) = events
+        self.assertEqual((event["route"], event["color"]), ("X", "other"))
+        self.assertEqual(texts, [f"L1 #1 chua-chac (vat-khac) {event['confidence']:.0%}"])
+        self.assertEqual(item_command(1, event["seq"], 1, event["route"]), "<ITEM:1:1:1:X>")
+
+
 class FiveColourTests(ModelCase):
     def test_five_outputs_load_as_before(self):
         ai = self.load(self.colours())
@@ -449,9 +598,11 @@ class FiveColourTests(ModelCase):
         self.assertEqual([(e["lane"], e["route"], e["color"]) for e in events],
                          [(1, "U", "yellow"), (2, "D", "black"), (3, "R", "red"), (4, "D", "brown")])
         self.assertTrue(all(min(event["probabilities"]) > 0 for event in events))
-        self.assertEqual(texts, [f"L{e['lane']} #{e['track_id']} {e['color']} {e['route']} {e['confidence']:.0%}"
-                                 for e in events])
-        self.assertEqual([text.split()[2] for text in texts], ["yellow", "black", "red", "brown"])
+        # Ảnh AI: tên nhóm của app, rồi màu model thấy trong ngoặc.
+        self.assertEqual(texts, [f"L{e['lane']} #{e['track_id']} {config.ROUTE_TAGS[e['route']]} ({e['color']}) "
+                                 f"{e['confidence']:.0%}" for e in events])
+        self.assertEqual([text.split()[2] for text in texts], ["chua-chin", "khong-dat", "chin", "khong-dat"])
+        self.assertEqual([text.split()[3] for text in texts], ["(yellow)", "(black)", "(red)", "(brown)"])
 
 
 class RefusalTests(ModelCase):
@@ -467,12 +618,20 @@ class RefusalTests(ModelCase):
             self.assertEqual(message, "Classifier 3 đầu ra phải là ba nhóm theo đúng thứ tự U, R, D (chưa chín, chín, "
                                       f"khô); metadata class_names của file ghi {names}")
 
-    def test_four_outputs_are_refused_in_vietnamese(self):
+    def test_four_outputs_other_than_u_r_d_v_are_refused_in_vietnamese(self):
         weight, bias = [[0, 1, 2, 0], [2, 1, 0, 0], [0, 0, 0, 2]], [0.0] * 4
-        wanted = ("Classifier có 4 đầu ra; app chỉ dùng được classifier 5 đầu ra (5 màu: green, yellow, red, brown, "
-                  "black) hoặc 3 đầu ra (3 nhóm theo thứ tự U, R, D: chưa chín, chín, khô)")
-        for number, names in enumerate((["green", "yellow", "red", "brown"], ["U", "R", "D", "X"], None)):
+        for number, names in enumerate((["green", "yellow", "red", "brown"], ["U", "R", "D", "X"], ["U", "R", "V", "D"],
+                                        None)):
             path = tiny_onnx.classifier(self.folder / f"bon-{number}.onnx", weight, bias, size=SIZE, class_names=names)
+            self.assertEqual(self.refusal(path), FOUR_REFUSAL + (str(names) if names else "không có class_names"))
+
+    def test_other_output_counts_are_refused_in_vietnamese(self):
+        weight, bias = [[0, 1, 2, 0, 0, 1], [2, 1, 0, 0, 1, 0], [0, 0, 0, 2, 1, 1]], [0.0] * 6
+        wanted = ("Classifier có 6 đầu ra; app chỉ dùng được classifier 5 đầu ra (5 màu: green, yellow, red, brown, "
+                  "black), 3 đầu ra (3 nhóm theo thứ tự U, R, D: chưa chín, chín, khô) hoặc 4 đầu ra (4 nhóm theo thứ "
+                  "tự U, R, D, V: chưa chín, chín, khô, vật khác)")
+        for number, names in enumerate((["a", "b", "c", "d", "e", "f"], None)):
+            path = tiny_onnx.classifier(self.folder / f"sau-{number}.onnx", weight, bias, size=SIZE, class_names=names)
             self.assertEqual(self.refusal(path), wanted)
 
     def test_five_outputs_with_missing_or_wrong_colour_names_are_refused_as_before(self):
@@ -503,7 +662,7 @@ class RefusalTests(ModelCase):
         video = write_video(self.folder / "clip.avi", (RED,), frames=5)
         four = tiny_onnx.classifier(self.folder / "bon.onnx", [[0, 1, 2, 0], [2, 1, 0, 0], [0, 0, 0, 2]], [0.0] * 4,
                                     size=SIZE, class_names=["a", "b", "c", "d"])
-        for classifier, reason in ((four, "Classifier có 4 đầu ra"),
+        for classifier, reason in ((four, "Classifier 4 đầu ra phải ghi metadata class_names là bốn nhóm"),
                                    (self.groups("sai.onnx", class_names=["D", "R", "U"]), "theo đúng thứ tự U, R, D")):
             printed = io.StringIO()
             with self.cpu(), contextlib.redirect_stdout(printed):
@@ -560,12 +719,18 @@ class AppLogTests(ModelCase):
                                   "đen: nhãn trên ảnh AI ghi tên nhóm; cột color trong lịch sử và file CSV ghi green, "
                                   "red, brown thay cho ba nhóm.")
         self.assertEqual(self.start_log(self.colours())[2], "Classifier 5 màu: xanh, vàng, đỏ, nâu, đen.")
+        logs = self.start_log(self.four())
+        self.assertEqual(logs[2], "Classifier 4 nhóm: chưa chín, chín, khô, vật khác. Model không cho màu: nhãn trên ảnh "
+                                  "AI ghi tên nhóm; cột color trong lịch sử và file CSV ghi green, red, brown, other thay "
+                                  "cho bốn nhóm, cột probabilities ghi bốn số theo thứ tự U, R, D, V. Vật khác được gửi "
+                                  "xuống ESP32 như quả không đạt (khối 2).")
+        self.assertIn("AI sẵn sàng: chưa chín → khối 1; không đạt + vật khác → khối 2; chín → cuối băng.", logs)
         self.assertTrue(self.start_log(self.groups("khong-ten.onnx", class_names=None))[2].endswith(
             "File model không ghi tên lớp; app coi thứ tự đầu ra là chưa chín, chín, khô."))
 
 
 class ReplayReportTests(ModelCase):
-    def replay(self, classifier, colours):
+    def replay(self, classifier, colours, *more):
         """Chạy tools/replay.py trên một clip thử với classifier ONNX thật của test; khung hạt do detector giả đọc từ hình."""
         ai = self.load(classifier)
         ai.detect = squares
@@ -574,10 +739,26 @@ class ReplayReportTests(ModelCase):
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed):
             code = replay.main([str(video), "--out", str(out), "--set", f"detector={self.detector}",
-                                "--set", f"classifier={classifier}"], ai=ai)
+                                "--set", f"classifier={classifier}", *more], ai=ai)
         self.assertEqual(code, 0)
         (path,) = out.glob("replay_*.json")
         return json.loads(path.read_text(encoding="utf-8")), printed.getvalue()
+
+    def test_report_records_four_outputs_and_counts_other_objects_apart(self):
+        report, printed = self.replay(self.four(), (RED, GREEN, BLUE, YELLOW), "--group", "vat-khac", "--count", "1")
+        self.assertEqual((report["provenance"]["classifier_outputs"], report["provenance"]["classifier_classes"]),
+                         (4, ["U", "R", "D", "V"]))
+        self.assertIn("Classifier: 4 đầu ra (U, R, D, V).", printed)
+        self.assertIn("color của mỗi lệnh chỉ là green / red / brown / other ghi thay cho nhóm U / R / D / V; "
+                      "probabilities là bốn số theo thứ tự U, R, D, V.", printed)
+        self.assertEqual([(item["lane"], item["route"], item["color"]) for item in report["items"]],
+                         [(1, "R", "red"), (2, "U", "green"), (3, "D", "brown"), (4, "V", "other")])
+        self.assertEqual({len(item["probabilities"]) for item in report["items"]}, {4})
+        score = report["score"]
+        self.assertEqual(score["per_route"], {"U": 1, "R": 1, "D": 1, "V": 1, "X": 0})
+        # Clip nhóm "vat-khac": nhóm kỳ vọng là V; ba hạt kia là sai nhóm (và là lệnh thừa so với 1 vật).
+        self.assertEqual((score["expected_route"], score["correct"], score["wrong"], score["uncertain"]), ("V", 1, 3, 0))
+        self.assertIn("Lệnh ITEM: 4 (U 1, R 1, D 1, V 1, X 0).", printed)
 
     def test_report_records_three_outputs_and_what_colour_means_then(self):
         report, printed = self.replay(self.groups(), (RED, GREEN, BLUE))

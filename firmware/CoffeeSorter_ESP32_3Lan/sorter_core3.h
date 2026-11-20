@@ -26,12 +26,12 @@
 //     KHOI 2 danh               MOI VAT di qua       chi muc 'R' co seq     D, X, U con sot, hat la
 //     U  xanh                   khoi 1               khoi 1                 khoi 1
 //     R  chin                   khoi 2               khoi 2                 cuoi bang
-//     D  kho / X chua chac      khoi 2               cuoi bang              khoi 2
+//     D khong dat / X chua chac khoi 2               cuoi bang              khoi 2
 //     hat khong co ITEM         khoi 2               cuoi bang              khoi 2
 //     U khoi 1 bo phat / hut    khoi 2               cuoi bang              khoi 2
 //     hat khoi 2 bo phat (ban)  cuoi bang            cuoi bang              cuoi bang
 //   block2HitsAll = true (mac dinh, ke hoach 'T' = may HAI NGA): khoi 2 danh MOI lan cam bien cua no thay vat
-//       khi dang ARM: hat chin, hat kho, hat chua chac, hat khong co ITEM, hat xanh lot qua khoi 1 - va ca
+//       khi dang ARM: hat chin, hat khong dat, hat chua chac, hat khong co ITEM, hat xanh lot qua khoi 1 - va ca
 //       BAN TAY hay vat la. Quyet dinh "danh" KHONG con phu thuoc viec muc nao la cua hat nao.
 //       Muc dang cho cua lan do (neu co, va du tuoi) van duoc lay ra theo dung quy tac ghep cu, CHI de dong
 //       EVENT mang dung seq cho app (WAIT -> ACT, hoac SKIP). Khong co muc nao (hoac chi co muc con qua moi):
@@ -55,6 +55,29 @@
 //   block2HitsAll = false, block2HitsRipe = false (ke hoach 'D'): khoi 2 danh D, X, U con sot va
 //       (chinh sach A) hat la. R khong bao gio bi danh -> chay toi cuoi bang.
 //   Ba ke hoach dung chung hang doi, thoi gian, ghi chu va moi loi; chi khac o cho "khoi 2 danh ai".
+//
+// CHE DO CUA CHAN (gate = true; chu may yeu cau ngay 30/10/2026):
+//   Solenoid khong "danh mot nhip" nua ma GIU mot trang thai: CHAN (MAT DIEN, loi duoi ra) hoac CHO QUA
+//   (CO DIEN, loi co lai) - chu may da lap dao lo xo / loi nen mat dien = chan.
+//   Moi lan cam bien cua kenh thay mot hat, hat do duoc ghep voi muc cu nhat cua lan nhu cu (hang doi
+//   FIFO, MIN / MAX giu nguyen), roi quyet dinh y nhu che do danh: "danh" = CHAN, "khong danh" = CHO QUA.
+//   Trang thai moi duoc dat sau timing.wait (o "Cho" cua app; 0 = ngay) va GIU NGUYEN cho toi hat ke tiep
+//   cua kenh do. Vi du lan 1 khoi 1, AI gui U, U, R: hat 1 -> chan; hat 2 -> van chan; hat 3 -> cho qua.
+//   Hat la (khong co ITEM): khoi 1 cho qua (de khoi 2 xu ly); khoi 2 theo ke hoach (D, T: chan; R: cho qua).
+//     Khi gateRestPass = true (chu may 31/10 ~12:00): hat la o khoi 1 GIU NGUYEN trang thai cua. Cua dang chan nghia la
+//     vua co hat xanh; "hat la" luc do thuong la chinh hat xanh bat lai vao cam bien, mo cua se tha hat xanh di.
+//     Cua dang chan thi hat la bi tach vao thung 1 va khong ghi muc vao hang doi khoi 2.
+//   Trang thai NGHI (gateRestPass): dat ngay luc ARM va sau gateIdle ms khong co hat nao qua cam bien cua kenh
+//     (gateIdle = 0: KHONG tu ve NGHI - cua giu trang thai toi khi co hat toi cam bien; chu may 31/10 ~11:45).
+//     gateRestPass = false: NGHI = CHAN (mat dien).  gateRestPass = true (chu may chot 31/10/2026, sketch dat):
+//     NGHI = CHO QUA (co dien, loi thut vo) - chi duoi ra khi co hat can chan.
+//   Chua ARM / dung phien / loi: MAT DIEN o ca 6 kenh, bat ke gateRestPass.
+//   CHIEU DIEN (gatePassPowered): true = lap dao (30-31/10): CO DIEN = CHO QUA, MAT DIEN = CHAN.
+//     false (chu may 31/10/2026 ~09:30, sketch dat): CO DIEN = CHAN (loi duoi ra), MAT DIEN = CHO QUA; cung voi
+//     gateRestPass = true thi luc nghi KHONG co dien, chi co dien trong luc chan hat.
+//   Khong co gioi han thoi gian co dien nao khac (chu may: "dung tu ngat").
+//   EVENT giu nhu che do danh: hat bi chan = WAIT (luc quyet dinh) roi ACT (luc cua chan dong lai);
+//   hat duoc cho qua = PASS. Khong co SKIP / BUSY. Dem tung kenh: seen / blocked / passed (arm() xoa).
 //
 // SO KENH (dem tu 0): kenh = khoi*3 + lan.
 //     0,1,2 = khoi 1 lan 1,2,3      3,4,5 = khoi 2 lan 1,2,3
@@ -87,6 +110,7 @@ template<class T, size_t N> struct Ring {
     return true;
   }
   constexpr T& front() { return data[head]; }
+  constexpr T& back() { return data[(head + count + N - 1) % N]; }
   constexpr T pop() {
     T v = data[head];
     head = (head + 1) % N;
@@ -107,6 +131,13 @@ struct Actuator {
   uint32_t started = 0, lastShot = 0;
   Ring<Shot, 8> shots;
 };
+// Che do cua chan: mot lan doi trang thai da hen (dat sau timing.wait).
+struct Switch { uint32_t seq, created; bool pass; };
+struct Gate {
+  bool passing = false;     // trang thai logic: true = CHO QUA, false = CHAN (dien ra chan: xem gatePassPowered)
+  uint32_t lastFruit = 0;   // luc cam bien cua kenh nay thay hat gan nhat
+  Ring<Switch, 8> pending;  // cac lan doi trang thai chua den han, dung thu tu hat
+};
 
 struct SorterCore3 {
   // ---------- Cau hinh. Sketch gan trong setup() tu cac hang so o dau file .ino ----------
@@ -123,6 +154,12 @@ struct SorterCore3 {
   uint32_t noteGap = 250;         // it nhat bay nhieu ms giua hai dong NOTE
   uint8_t silentLimit = 5;        // 0 = tat. Chinh sach A: bay nhieu muc LIEN TIEP het han o mot cam bien
                                   // ma cam bien do khong thay hat nao -> loi SENSOR_SILENT_KxLy, tat het
+  bool gate = false;              // true = che do CUA CHAN (xem dau file); false = che do danh mot nhip
+  uint32_t gateIdle = 2000;       // che do cua chan: bay nhieu ms khong co hat thi ve trang thai NGHI (0 = khong bao gio)
+  bool gateRestPass = false;      // che do cua chan: trang thai NGHI (luc ARM, va sau gateIdle):
+                                  // false = CHAN; true = CHO QUA
+  bool gatePassPowered = true;    // che do cua chan: true = CHO QUA khi CO DIEN (lap dao);
+                                  // false = CHAN khi CO DIEN, CHO QUA khi MAT DIEN
 
   // ---------- Trang thai ----------
   bool armed = false;
@@ -142,6 +179,9 @@ struct SorterCore3 {
   // [0] = tu luc nhan ITEM toi cam bien khoi 1;  [1] = tu cam bien khoi 1 toi cam bien khoi 2.
   // arm() xoa (stop() khong dong toi).
   uint32_t ageMin[2] = {}, ageMax[2] = {}, ageCount[2] = {};
+  // Che do cua chan: trang thai tung kenh va so dem trong phien (arm() xoa; stop() giu de sketch in ra).
+  Gate gates[CHANNELS];
+  uint32_t seen[CHANNELS] = {}, blocked[CHANNELS] = {}, passed[CHANNELS] = {};
 
   void (*output)(uint8_t ch, bool on) = nullptr;
   void (*event)(uint32_t seq, uint8_t stage, const char* action) = nullptr;
@@ -159,6 +199,8 @@ struct SorterCore3 {
       if (output) output(i, false);
       channels[i].phase = 0;
       channels[i].shots.clear();
+      gates[i].passing = !gatePassPowered;  // cua chan: mat dien = CHAN (lap dao) hoac CHO QUA (lap thuong)
+      gates[i].pending.clear();
       silent[i] = 0;
       for (uint8_t k = 0; k < NOTE_KINDS; ++k) noteCount[k][i] = 0;
     }
@@ -185,7 +227,11 @@ struct SorterCore3 {
     lastLane = 0;
     lastRoute = 0;
     for (uint8_t k = 0; k < 2; ++k) ageMin[k] = ageMax[k] = ageCount[k] = 0;
+    for (uint8_t i = 0; i < CHANNELS; ++i) seen[i] = blocked[i] = passed[i] = 0;
     armed = true;
+    // Cua chan: dau phien moi kenh vao trang thai NGHI (chi ghi ra chan khi khac trang thai mat dien cua clear()).
+    for (uint8_t i = 0; gate && i < CHANNELS; ++i)
+      if (gates[i].passing != gateRestPass) gateWrite(i, gateRestPass);
   }
 
   // App gui ITEM. ACK lap lai (cung seq, cung noi dung) khong tao them hat.
@@ -237,6 +283,29 @@ struct SorterCore3 {
     }
     channels[ch].lastShot = now;
     return SHOT_QUEUED;
+  }
+
+  // Che do cua chan: trang thai cua kenh ch sau khi moi lan doi dang hen da den han (true = cho qua).
+  constexpr bool gateFinal(uint8_t ch) {
+    return gates[ch].pending.count ? gates[ch].pending.back().pass : gates[ch].passing;
+  }
+
+  // Che do cua chan: dat trang thai cua kenh i ngay bay gio va ghi ra chan theo chieu dien (gatePassPowered).
+  constexpr void gateWrite(uint8_t i, bool pass) {
+    gates[i].passing = pass;
+    if (output) output(i, pass == gatePassPowered);
+  }
+
+  // Che do cua chan: hen trang thai cua kenh ch cho hat vua toi cam bien (dat sau timing.wait trong tick()).
+  // pass = true: CHO QUA; false: CHAN. Tra ve false khi da bao loi.
+  constexpr bool gateSet(uint8_t ch, uint32_t seq, uint32_t now, bool pass) {
+    if (!gates[ch].pending.push({seq, now, pass})) {
+      trip("GATE_QUEUE_FULL");
+      return false;
+    }
+    uint32_t& n = pass ? passed[ch] : blocked[ch];
+    if (n < 0xFFFFFFFFu) ++n;
+    return true;
   }
 
   constexpr void addNote(uint8_t kind, uint8_t ch) {
@@ -315,6 +384,8 @@ struct SorterCore3 {
       expire(lane, stage2, now);
     }
     silent[ch] = 0;  // cam bien nay vua thay hat: no con song
+    gates[ch].lastFruit = now;
+    if (seen[ch] < 0xFFFFFFFFu) ++seen[ch];
 
     // 2) Co muc nao la cua hat nay khong? Chi xet muc CU NHAT; neu no con qua moi thi moi muc
     //    phia sau cung qua moi. (MinAge = 0 thi muc nao cung du tuoi.)
@@ -330,22 +401,36 @@ struct SorterCore3 {
         // hang doi khoi 2, dung thu tu trong lan: toi cam bien khoi 2, hat la lay DUNG muc nay chu
         // khong lay nham muc cua hat di sau no. Khoi 2 xu ly muc do nhu hat chua chac:
         // ke hoach 'T' va 'D' danh, ke hoach 'R' KHONG danh.
-        if (!second[lane].push({0, now, 'X'})) {
+        // Cua chan voi NGHI = CHO QUA: giu nguyen trang thai cua (xem dau file); chi hat di tiep moi ghi muc khoi 2.
+        const bool keepState = gate && gateRestPass;
+        const bool goesOn = !keepState || gateFinal(ch);
+        if (goesOn && !second[lane].push({0, now, 'X'})) {
           trip("QUEUE2_FULL");
           return;
+        }
+        if (keepState) {
+          uint32_t& n = goesOn ? passed[ch] : blocked[ch];
+          if (n < 0xFFFFFFFFu) ++n;
+        } else if (gate && !gateSet(ch, 0, now, true)) {
+          return;  // cua chan (NGHI = chan): hat la di tiep toi khoi 2
         }
         addNote(why, ch);
         return;
       }
       if (!block2HitsAll && block2HitsRipe) {
         // Ke hoach 'R': khoi 2 chi danh hat AI da bao la CHIN. Hat la KHONG bi danh, chay toi cuoi
-        // bang cung hat loai. Chi ghi chu.
+        // bang cung hat khong dat. Chi ghi chu.
+        if (gate && !gateSet(ch, 0, now, true)) return;
         addNote(why, ch);
         return;
       }
       // Ke hoach 'T': khoi 2 danh MOI vat di qua cam bien, co muc dang cho hay khong (muc con qua moi, neu
       //   co, van nam lai trong hang doi cho hat cua no).
       // Ke hoach 'D': khoi 2 danh hat la nhu hat chua chac, de no khong lan vao hat chin o cuoi bang.
+      if (gate) {  // cua chan: chan hat la
+        if (gateSet(ch, 0, now, false)) addNote(why, ch);
+        return;
+      }
       const ShotResult r = shoot(ch, 0, now);
       if (r == SHOT_FAULT) return;
       addNote(r == SHOT_QUEUED ? why : uint8_t(NOTE_BUSY), ch);
@@ -380,7 +465,12 @@ struct SorterCore3 {
       // (het phien thanh "unconfirmed") chu khong bi tinh la da giao dung cho.
       // (Ke hoach 'T' khong bao gio toi day o khoi 2: khoi 2 luon danh.)
       const bool leftoverGreen = stage2 && block2HitsRipe && item.route == 'U';
+      if (gate && !gateSet(ch, item.seq, now, true)) return;  // cua chan: cho qua
       if (event && item.seq && !leftoverGreen) event(item.seq, stage, "PASS");
+      return;
+    }
+    if (gate) {  // cua chan: chan hat nay (giu chan neu dang chan); ACT khi cua dong lai trong tick()
+      if (gateSet(ch, item.seq, now, false) && event && item.seq) event(item.seq, stage, "WAIT");
       return;
     }
     const ShotResult r = shoot(ch, item.seq, now);
@@ -393,7 +483,7 @@ struct SorterCore3 {
     // O khoi 1 hat xanh di tiep: ghi vao hang doi khoi 2 va GIU nhom 'U'. Ke hoach 'T' va 'D': khoi 2 danh no.
     //   Ke hoach 'R': khoi 2 KHONG danh no (no khong phai hat chin) -> chay toi cuoi bang.
     // O khoi 2 hat chay toi cuoi bang (ke hoach 'T': chi nhung hat nay moi toi duoc cuoi bang;
-    //   ke hoach 'R': mot hat chin lan sang phia hat loai).
+    //   ke hoach 'R': mot hat chin lan sang phia hat khong dat).
     if (!stage2 && !second[lane].push({item.seq, now, item.route})) {
       trip("QUEUE2_FULL");
       return;
@@ -436,7 +526,23 @@ struct SorterCore3 {
       }
     }
 
-    // 3) Phat den han thi danh.
+    // 3a) Che do cua chan: den han thi dat trang thai da hen (dung thu tu hat); gateIdle ms khong co hat
+    //     nao qua cam bien cua kenh thi ve trang thai NGHI (gateRestPass).
+    if (gate) {
+      for (uint8_t i = 0; i < CHANNELS; ++i) {
+        Gate& g = gates[i];
+        while (g.pending.count && elapsed(now, g.pending.front().created, timing[i].wait)) {
+          const Switch s = g.pending.pop();
+          if (s.pass != g.passing) gateWrite(i, s.pass);
+          if (!s.pass && event && s.seq) event(s.seq, i >= LANES ? 2 : 1, "ACT");
+        }
+        if (gateIdle && g.passing != gateRestPass && !g.pending.count &&
+            elapsed(now, g.lastFruit, timing[i].wait + gateIdle))
+          gateWrite(i, gateRestPass);
+      }
+    }
+
+    // 3) Phat den han thi danh (che do cua chan khong bao gio hen phat nao).
     for (uint8_t i = 0; i < CHANNELS; ++i) {
       Actuator& c = channels[i];
       if (!c.shots.count || !elapsed(now, c.shots.front().created, timing[i].wait)) continue;

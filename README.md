@@ -1,27 +1,46 @@
 # Coffee Sorter AI — 3 làn, 2 khối đánh, 3 thùng
 
-Bố trí đang dùng (máy ba ngả, kế hoạch `'D'` từ 2026-10-23: **khối 2 đánh hạt lỗi và hạt chưa chắc**):
+Bố trí đang dùng (máy ba ngả, kế hoạch `'D'`, chủ máy chốt ngày 2026-10-30: "chạy tới cuối băng là hạt chín, khối 1
+là chưa chín, khối 2 là không đạt"):
 
 | Vị trí theo chiều hạt đi | Nhóm tách | Hạt đi tiếp |
 |---|---|---|
-| Khối 1, 4 solenoid | Chưa chín (xanh/vàng) | Mọi hạt còn lại |
-| Khối 2, 4 solenoid | **Lỗi + chưa chắc** (nâu/đen, AI chưa chắc, hạt AI sót, hạt xanh lọt qua khối 1) | Hạt chín |
-| Cuối băng | Chín (đỏ) | Không có |
+| Khối 1, 3 solenoid | Chưa chín (xanh đến vàng) | Mọi hạt còn lại |
+| Khối 2, 3 solenoid | **Khô + vật khác + lỗi** (quả khô; vật không phải quả cà phê; quả AI không nhận diện được; vật không có lệnh của AI; hạt xanh khối 1 bỏ phát) | Hạt chín |
+| Cuối băng | **Chín** (đỏ tươi đến đỏ sẫm), không bao giờ bị đánh | Không có |
 
-“Làn” trong app là **4 đường song song**; “khối” là 2 vị trí đánh nối tiếp.
-Model của bạn nhận diện 5 màu, không có lớp riêng cho mọi dạng mốc, sâu, vỡ hay hư hỏng.
-Màn hình có **ba cột đếm**: “Chưa chín” (khối 1), “Chín” (cuối băng) và “Lỗi + chưa chắc” (khối 2), thêm cột Tổng
-(mục 6). Dữ liệu đã lưu và file CSV vẫn giữ riêng bốn nhóm của AI.
+Năm nhóm app hiển thị, theo lời chủ máy (2026-10-30): "quả chín là chín, chưa chín là chưa chín, khô là quả khô, vật
+khác là vật không phải quả cà phê, lỗi là quả không nhận diện được".
 
-**Khi phiên đang chạy, khối 2 đánh mọi vật đi qua cảm biến của nó mà không có lệnh của AI, kể cả bàn tay.** Bấm
-DỪNG trước khi đưa tay vào băng. (Lời nhắc này nằm ngay trên tab Giám sát, dưới bảng đếm, và ở cuối tab Cấu hình.)
+| Nhóm trên màn hình | Mã (cột `route`) | Là gì | Rời băng ở |
+|---|---|---|---|
+| Chưa chín | `U` | vỏ xanh đến vàng, kể cả quả đỏ chưa tới 2/3 bề mặt | Khối 1 |
+| Khô | `D` | quả khô (model 5 màu: nâu hoặc đen) | Khối 2 |
+| Vật khác | `V` | vật không phải quả cà phê; chỉ có khi classifier có nhóm này (classifier 4 nhóm, mục 2) | Khối 2 |
+| Lỗi | `X` | quả AI không nhận diện được: chưa đủ chắc sau biểu quyết (dưới ngưỡng, sát nhóm khác, hoặc thấy quá ít lần) | Khối 2 |
+| Chín | `R` | vỏ đỏ tươi đến đỏ sẫm, phủ ít nhất 2/3 bề mặt quả | Cuối băng |
 
-**Kế hoạch này là `SORT_PLAN = 'D'` của firmware máy 3 làn (mục 9, mặc định từ 2026-10-23).** Từ tối 2026-10-09
-tới 2026-10-23 máy chạy `'T'`: khối 2 đánh hết, hạt chín rơi chung thùng với hạt lỗi. Chữ trên màn hình app (tiêu đề tab Giám sát, bảng đếm, dòng `AI sẵn sàng…` trong nhật ký) viết theo
-kế hoạch `'D'`; nếu ESP32 còn mang firmware 3 làn chưa nạp lại (`'T'`) hoặc `SORT_PLAN = 'R'`, app tự nhận ra trong
-phiên chạy máy và đổi tiêu đề tab Giám sát thành cảnh báo nền đỏ nói bo đó đang làm gì (`ESP32 CHẠY KẾ HOẠCH T…` /
-`ESP32 CHẠY KẾ HOẠCH R…`, mục 6); app chỉ báo, không dừng phiên. Lệnh app gửi xuống ESP32 giống hệt nhau ở cả ba
-kế hoạch.
+Giao thức với ESP32 không đổi (chỉ có `U`, `D`, `R`, `X`): app gửi vật khác xuống bo thành `D`, nên khối 2 đánh nó
+như quả khô; app vẫn lưu, đếm và hiển thị `V` riêng. Classifier 5 màu và 3 nhóm không có nhóm vật khác, nên với chúng
+cột “Vật khác” luôn là 0 và một vật lạ được xếp vào nhóm gần nó nhất (một vật đỏ có thể bị báo là chín và chạy tới
+thùng hạt chín).
+
+“Làn” trong app là **3 đường song song**; “khối” là 2 vị trí đánh nối tiếp.
+Màn hình có **năm cột đếm** theo thứ tự thùng dọc băng: “Chưa chín” (khối 1), “Khô”, “Vật khác”, “Lỗi” (cả ba ở
+khối 2) và “Chín” (cuối băng), thêm cột Tổng (mục 6). Dữ liệu đã lưu và file CSV giữ riêng năm nhóm.
+
+**Khi phiên đang chạy, vật đi qua cảm biến khối 2 mà không có lệnh của AI cũng bị đánh, kể cả bàn tay; ở khối 1 nó
+có thể lấy lệnh của một hạt chưa chín đang chờ.** Bấm DỪNG trước khi đưa tay vào băng. (Lời nhắc này nằm ngay trên
+tab Giám sát, dưới bảng đếm, và ở cuối tab Cấu hình.)
+
+**Kế hoạch này là `SORT_PLAN = 'D'` của firmware máy 3 làn (mục 9, mặc định).** Từ tối 2026-10-09 tới 2026-10-23 máy
+chạy `'T'` (khối 2 đánh hết); từ 2026-10-23 máy chạy `'D'` (bo nạp lại ngày 2026-10-26, dòng
+`<INFO:3LAN:A:KHOI2_DANH_LOAI>` thấy ngày 2026-10-27). Ngày 2026-10-29 repo được đổi sang `'R'` (khối 2 chỉ đánh hạt
+chín) nhưng bản đó chưa từng được nạp vào bo; ngày 2026-10-30 chủ máy chốt lại `'D'`. Chữ trên màn hình app (tiêu đề
+tab Giám sát, bảng đếm, dòng `AI sẵn sàng…` trong nhật ký) viết theo kế hoạch `'D'`; nếu ESP32 mang firmware kế
+hoạch khác (`'R'` hoặc `'T'`), app tự nhận ra trong phiên chạy máy và đổi tiêu đề tab Giám sát thành cảnh báo nền đỏ
+nói bo đó đang làm gì (`ESP32 CHẠY KẾ HOẠCH R…` / `ESP32 CHẠY KẾ HOẠCH T…`, mục 6); app chỉ báo, không dừng phiên.
+Lệnh app gửi xuống ESP32 giống hệt nhau ở cả ba kế hoạch.
 
 ## 1. Cài và mở trên laptop Windows
 
@@ -63,22 +82,33 @@ Classifier kiểm tra thứ tự màu từ metadata: green, yellow, red, brown, 
 Tiền xử lý khớp mã `preprocess_crop_v2` trong dự án train: RGB, resize INTER_AREA,
 224×224, chuẩn hóa ImageNet, float32 CHW. Detector dùng letterbox 640×640,
 RGB/255, NMS. App lấy biểu quyết EMA trên các lần quan sát cùng ID (tối thiểu 3)
-và gom xác suất thành xanh/vàng, chín, nâu/đen. Kết quả yếu hoặc sát ngưỡng là “chưa chắc”.
+và gom xác suất thành chưa chín (xanh + vàng), chín (đỏ), khô (nâu + đen). Kết quả yếu hoặc sát ngưỡng là “lỗi” (`X`).
 `models/model_manifest.json` ghi SHA-256 để đối chiếu đúng file đã gửi.
 
-**Classifier 3 nhóm.** Ngoài classifier 5 màu, app nhận classifier có đúng 3 đầu ra theo thứ tự **U, R, D**
-(chưa chín, chín, khô): chọn file ở tab Cấu hình như mọi classifier khác. Khi nạp, app đọc số đầu ra của file:
+**Classifier 3 nhóm và 4 nhóm.** Ngoài classifier 5 màu, app nhận classifier có đúng 3 đầu ra theo thứ tự **U, R, D**
+(chưa chín, chín, khô) và classifier có đúng 4 đầu ra theo thứ tự **U, R, D, V** (chưa chín, chín, khô, vật khác):
+chọn file ở tab Cấu hình như mọi classifier khác. Khi nạp, app đọc số đầu ra của file:
 - 5 đầu ra: chạy như trước nay; metadata `class_names` phải ghi green, yellow, red, brown, black.
-- 3 đầu ra: nếu file có metadata `class_names` thì nó phải ghi đúng ba nhóm theo đúng thứ tự, viết một trong ba
-  cách `["U","R","D"]`, `["unripe","ripe","dry"]`, `["chua-chin","chin","kho"]`; thứ tự khác hay tên lớp khác bị từ
+- 3 đầu ra: nếu file có metadata `class_names` thì nó phải ghi đúng ba nhóm theo đúng thứ tự, viết một trong các
+  cách `["U","R","D"]`, `["unripe","ripe","dry"]`, `["chua-chin","chin","kho"]` (nhóm `D` cũng nhận `khong-dat`,
+  `Không đạt`, `reject`); thứ tự khác hay tên lớp khác bị từ
   chối. File không có metadata đó vẫn được nạp, app coi thứ tự là U, R, D và ghi rõ điều này vào nhật ký.
-- Số đầu ra khác (ví dụ 4): app báo lỗi bằng tiếng Việt và không chạy.
+- 4 đầu ra: metadata `class_names` **bắt buộc** và phải ghi đúng bốn nhóm theo đúng thứ tự, ví dụ `["U","R","D","V"]`
+  (cũng nhận `["unripe","ripe","dry","other"]`, `["chua-chin","chin","kho","vat-khac"]`, `Vật khác`, `foreign`,
+  `not-coffee`). File 4 đầu ra không ghi tên lớp bị từ chối (có thể là bốn màu, app không đoán).
+- Số đầu ra khác (ví dụ 6): app báo lỗi bằng tiếng Việt và không chạy.
 
-Nhật ký ghi `Classifier 5 màu…` hoặc `Classifier 3 nhóm…` ngay sau dòng `AI chạy trên`. Model 3 nhóm không phân
-biệt xanh với vàng, nâu với đen, nên với nó: nhãn trên **Ảnh AI** ghi tên nhóm (`chua-chin`, `chin`, `kho`) thay
-cho tên màu; ngưỡng chắc chắn, bảng đếm, lệnh gửi ESP32 và lịch sử không đổi. Trong SQLite và file CSV, cột
-`color` lúc đó chỉ còn ba giá trị `green`, `red`, `brown` ghi **thay cho nhóm** U, R, D (không phải màu model
-đoán), và hai ô yellow, black của cột `probabilities` luôn bằng 0; cột `route` vẫn là quyết định của app.
+Nhật ký ghi `Classifier 5 màu…`, `Classifier 3 nhóm…` hoặc `Classifier 4 nhóm…` ngay sau dòng `AI chạy trên`. Model
+3 nhóm và 4 nhóm không cho màu, nên với chúng: nhãn trên **Ảnh AI** ghi tên nhóm (`chua-chin`, `chin`, `kho`,
+`vat-khac`) thay cho tên màu; ngưỡng chắc chắn và cách biểu quyết như classifier 5 màu. Trong SQLite và file CSV, cột
+`color` lúc đó chỉ là `green`, `red`, `brown` (và `other` cho vật khác) ghi **thay cho nhóm** U, R, D, V (không phải
+màu model đoán). Với model 3 nhóm, hai ô yellow, black của cột `probabilities` luôn bằng 0 (vẫn là vectơ 5 màu như
+trước); với model 4 nhóm, cột `probabilities` là bốn số theo thứ tự U, R, D, V và vật khác là một nhóm riêng khi biểu
+quyết (không cộng chung với khô). Cột `route` vẫn là quyết định của app.
+
+Ảnh AI ghi trên mỗi hạt: làn, số vết, tên nhóm của app (`chua-chin`, `chin`, `kho`, `vat-khac`, `loi` cho lỗi), kèm
+trong ngoặc màu model thấy (classifier 5 màu) hoặc nhóm dẫn đầu của hạt lỗi, rồi điểm, ví dụ `L1 #7 chin (red) 98%`,
+`L2 #9 loi (kho) 47%`.
 
 ## 3. Chạy xem AI trước
 
@@ -148,8 +178,8 @@ Thứ tự giắc MOSFET phải theo nhãn board, không suy từ màu dây. Kh�
 
 Laptop gửi quyết định cho **mọi hạt**. ESP32 ghép FIFO với cảm biến
 khối 1 theo từng làn; hạt xanh/vàng bị tách ở khối 1 sẽ không vào danh sách khối 2.
-Hạt còn lại được ghép với cảm biến khối 2; với kế hoạch `'D'` (mặc định, mục 9) khối 2 kích solenoid cho hạt lỗi,
-hạt chưa chắc và vật không có lệnh, còn hạt chín đi qua tới cuối băng.
+Hạt còn lại được ghép với cảm biến khối 2; với kế hoạch `'D'` (mặc định, mục 9) khối 2 kích solenoid cho quả khô,
+vật khác (gửi xuống bo là `D`), quả lỗi và vật không có lệnh; hạt chín đi qua tới cuối băng.
 Firmware có giới hạn hàng đợi, thời gian chờ hạt, kiểm tra xung chồng nhau và heartbeat.
 Nếu không khớp/thất lạc hạt/hết thời gian thì tắt tất cả solenoid và hủy hàng đợi.
 App dừng phiên; không tự nối lại hàng đợi cũ sau rút USB/reset ESP32.
@@ -168,33 +198,34 @@ thứ tự ở khối 2 có thể lệch; cần hiệu chỉnh cơ khí và th�
 
 - SQLite: `data/coffee_sorter.sqlite3`, tạo khi mở app, không cần server hay Internet.
 - Mỗi hạt qua vạch camera lưu thời gian, ID, làn, màu, nhóm, xác suất và trạng thái lệnh.
-  Với classifier 3 nhóm, ô màu chỉ là green / red / brown ghi thay cho nhóm (xem mục 2).
-- Lịch sử: tìm theo tên/ngày, xem tổng ba cột và từng làn, xuất CSV UTF-8 cho Excel.
-- Màn hình đếm ba cột, đúng theo ba thùng của kế hoạch `'D'`: **Chưa chín** (khối 1), **Chín** (cuối băng) và
-  **Lỗi + chưa chắc** (khối 2: hạt nâu/đen + hạt AI chưa chắc), thêm cột Tổng. SQLite và file CSV vẫn ghi riêng từng
-  hạt ở cột `route`: `U` xanh/vàng, `R` đỏ, `D` nâu/đen (lỗi), `X` chưa chắc, nên phiên cũ vẫn mở và xuất được như
-  trước.
+  Với classifier 3 nhóm và 4 nhóm, ô màu chỉ là green / red / brown / other ghi thay cho nhóm (xem mục 2).
+- Lịch sử: tìm theo tên/ngày, xem tổng năm nhóm và từng làn, xuất CSV UTF-8 cho Excel.
+- Màn hình đếm năm cột theo thứ tự thùng của kế hoạch `'D'`: **Chưa chín** (khối 1), **Khô**, **Vật khác**, **Lỗi**
+  (cả ba ở khối 2) và **Chín** (cuối băng), thêm cột Tổng; hàng cuối cộng cả phiên. SQLite và file CSV ghi riêng
+  từng hạt ở cột `route`: `U` chưa chín, `R` chín, `D` khô, `V` vật khác, `X` lỗi; file CSV có thêm cột cuối
+  `route_label` ghi tên nhóm bằng chữ. Lược đồ SQLite không đổi: phiên cũ (chưa có nhóm `V`) vẫn mở và xuất được như
+  trước, cột “Vật khác” của chúng là 0.
 - Số đếm là theo nhóm AI tại vạch, không theo thùng: phiên chạy bằng firmware kế hoạch khác (`'T'`, `'R'`) thì hạt
   rơi vào thùng khác. Chọn một phiên trong Lịch sử: dưới số đếm từng làn có thêm một câu đọc từ trạng thái lệnh đã
-  lưu: `Phiên này chạy kế hoạch D: khối 2 đã đánh N hạt (lỗi, chưa chắc, chưa chín sót ở khối 1); M hạt chín chạy
-  tới cuối băng.`, `Phiên này chạy kế hoạch R: khối 2 CHỈ đánh hạt chín (N hạt); M hạt lỗi và chưa chắc chạy tới
-  cuối băng.` hoặc `Phiên này chạy kế hoạch T: khối 2 đã đánh N hạt, kể cả M hạt chín; không hạt nào được cho đi
+  lưu: `Phiên này chạy kế hoạch D: khối 2 đã đánh N hạt (khô, vật khác, lỗi, chưa chín sót ở khối 1); M hạt chín chạy
+  tới cuối băng.`, `Phiên này chạy kế hoạch R: khối 2 CHỈ đánh hạt chín (N hạt); M hạt khô, vật khác hoặc lỗi chạy
+  tới cuối băng.` hoặc `Phiên này chạy kế hoạch T: khối 2 đã đánh N hạt, kể cả M hạt chín; không hạt nào được cho đi
   qua khối 2.` (khối 2 chưa gặp hạt chín nào: `Khối 2 đã đánh N hạt; không hạt nào được cho đi qua khối 2.`; nếu
   phiên có lệnh kết thúc ở trạng thái `unconfirmed` thì câu nối thêm `K lệnh không có xác nhận đã đánh (khối bỏ
   phát, lệnh hết hạn hoặc phiên dừng giữa chừng): hạt của các lệnh đó có thể đã chạy tới cuối băng.`)
   (phiên xem AI và phiên chưa có phản hồi của khối 2 thì không có câu này).
 - **App tự đối chiếu kế hoạch của ESP32 với chữ trên màn hình.** Chữ trên màn hình viết theo kế hoạch `'D'`
-  (khối 2 đánh hạt lỗi và chưa chắc). Trong mỗi phiên chạy máy, app đọc dòng `<INFO:3LAN:…>` của firmware 3 làn (in
-  lúc khởi động và ngay sau mỗi lần ARM): `KHOI2_DANH_LOAI` hoặc dòng không ghi kế hoạch (firmware trước 2026-10-09)
-  = khớp, nhật ký có một dòng `ESP32 chạy kế hoạch D: KHỐI 2 ĐÁNH LỖI + CHƯA CHẮC, khớp với màn hình (…)`.
-  `KHOI2_DANH_TAT_CA` (`'T'`) hoặc `KHOI2_DANH_CHIN` (`'R'`) = không khớp. Với firmware không in dòng đó (bản cũ hơn
-  2026-10-09) app suy ra kế hoạch khi khối 2 **cho một hạt đi qua** (`…:2:PASS`): hạt đỏ đi qua =
-  `'D'`, hạt nâu/đen hoặc chưa chắc đi qua = `'R'`. Trước đó, nếu dòng ngay sau `<ARMED:…>` không phải
+  (khối 2 đánh khô, vật khác và lỗi). Trong mỗi phiên chạy máy, app đọc dòng `<INFO:3LAN:…>` của firmware 3 làn (in lúc
+  khởi động và ngay sau mỗi lần ARM): `KHOI2_DANH_LOAI` hoặc dòng không ghi kế hoạch (firmware trước
+  2026-10-09) = khớp, nhật ký có một dòng `ESP32 chạy kế hoạch D: KHỐI 2 ĐÁNH KHÔ + VẬT KHÁC + LỖI, khớp với màn
+  hình (…)`. `KHOI2_DANH_CHIN` (`'R'`) và `KHOI2_DANH_TAT_CA` (`'T'`) = không khớp. Với firmware không in dòng đó (bản cũ hơn 2026-10-09) app suy
+  ra kế hoạch khi khối 2 **cho một hạt đi qua** (`…:2:PASS`): hạt chín đi qua = `'D'`, hạt khô, vật khác (bo nhận
+  nó là `D`) hoặc lỗi đi qua = `'R'`. Trước đó, nếu dòng ngay sau `<ARMED:…>` không phải
   `<INFO:3LAN:…>` và app chưa biết kế hoạch, nhật ký có MỘT dòng `CHÚ Ý: ESP32 không tự báo kế hoạch (…)`: bo ấy
   mang firmware cũ hơn bản 2026-10-09 (tiêu đề chưa đổi). Không khớp: tiêu đề tab Giám sát đổi thành nền đỏ, nói
-  bằng chữ bo đó đang làm gì (`ESP32 CHẠY KẾ HOẠCH T: KHỐI 2 ĐÁNH HẾT → HẠT CHÍN RƠI CHUNG THÙNG VỚI HẠT LỖI` hoặc
-  `ESP32 CHẠY KẾ HOẠCH R: KHỐI 2 CHỈ ĐÁNH HẠT CHÍN → LỖI VÀ CHƯA CHẮC CHẠY TỚI CUỐI BĂNG`), chú thích đổi theo,
-  nhật ký có dòng `CẢNH BÁO: ESP32 đang chạy KẾ HOẠCH T (…)` / `…KẾ HOẠCH R (…)`.
+  bằng chữ bo đó đang làm gì (`ESP32 CHẠY KẾ HOẠCH R: KHỐI 2 CHỈ ĐÁNH QUẢ CHÍN → KHÔ, VẬT KHÁC VÀ LỖI CHẠY TỚI
+  CUỐI BĂNG` hoặc `ESP32 CHẠY KẾ HOẠCH T: KHỐI 2 ĐÁNH HẾT → QUẢ CHÍN RƠI CHUNG THÙNG VỚI KHÔ, VẬT KHÁC, LỖI`), chú thích đổi
+  theo, nhật ký có dòng `CẢNH BÁO: ESP32 đang chạy KẾ HOẠCH R (…)` / `…KẾ HOẠCH T (…)`.
   App **chỉ báo, không dừng phiên** (kế hoạch khác vẫn chạy được, lệnh gửi xuống giống nhau); tiêu đề đỏ ở nguyên
   tới lần BẮT ĐẦU sau. Thấy tiêu đề đỏ: hạt đang rơi vào thùng khác với màn hình; nạp lại firmware 3 làn
   (`SORT_PLAN = 'D'`).
@@ -293,20 +324,25 @@ nhưng bảng thời gian chỉ còn 6 hàng, hàng i = kênh i ở bảng dư�
 firmware cũ (COFFEE2, 8 hàng) không nói chuyện được với bản mới. Ba làn chạy độc lập.
 
 **Kế hoạch phân loại.** Hằng số `SORT_PLAN` ở đầu file `.ino` (mục 2 của file), sửa một ký tự rồi nạp lại:
-- `'D'` (**mặc định từ 2026-10-23**, máy ba ngả, chữ trên màn hình app viết theo kế hoạch này): khối 1 đánh hạt
-  xanh (U); khối 2 đánh hạt lỗi (D, nâu/đen) và hạt chưa chắc (X), cùng hạt AI không gửi lệnh và hạt xanh lọt qua
-  khối 1; hạt chín (R) không bao giờ bị đánh, chạy tới cuối băng. Đặt thùng: khối 1 = hạt xanh, khối 2 = hạt lỗi +
-  chưa chắc, cuối băng = hạt chín. Kế hoạch này cần đặt MIN / MAX của cả hai đoạn (`FIRST_*` và `SECOND_*`, mục
+- `'R'` (bản sửa ngày 2026-10-29, chưa từng nạp vào bo; chủ máy đổi lại `'D'` ngày 2026-10-30): khối 1 đánh hạt
+  xanh (U); khối 2 chỉ đánh hạt AI báo là chín (R); hạt không đạt (D), hạt chưa chắc (X) và hạt AI không gửi lệnh
+  không bị khối nào đánh, chạy tới cuối băng. Đặt thùng: khối 1 = hạt xanh, khối 2 = hạt chín, cuối băng = hạt
+  không đạt (cả hạt chưa chắc). Lỗi nặng nhất của kế hoạch này là một hạt KHÔNG chín bị đánh vào thùng hạt chín (hạt AI sót lấy lệnh
+  của hạt chín sau nó, hay hạt xanh bị khối 1 đánh hụt mà có hạt chín đi sát sau): phải đặt MIN / MAX của cả hai
+  đoạn (`FIRST_*` và `SECOND_*`, mục “BAT BUOC” đầu file) trước khi phân loại hạt thật.
+- `'D'` (**mặc định**, chạy trên máy từ 2026-10-23, chủ máy chốt ngày 2026-10-30; máy ba ngả, chữ trên màn hình app
+  viết theo kế hoạch này): khối 1 đánh hạt xanh (U); khối 2 đánh hạt không đạt (D) và hạt chưa chắc (X), cùng hạt AI
+  không gửi lệnh và hạt xanh lọt qua khối 1; hạt chín (R) không bao giờ bị đánh, chạy tới cuối băng. Đặt thùng: khối
+  1 = hạt xanh, khối 2 = hạt không đạt + chưa chắc (trên màn hình app từ 2026-10-30: khô + vật khác + lỗi; app gửi
+  vật khác xuống bo là `D`), cuối băng = hạt chín. Kế hoạch này cần đặt MIN / MAX của cả hai đoạn (`FIRST_*` và `SECOND_*`, mục
   “BAT BUOC” đầu file), để hạt AI sót không lấy nhầm lệnh của hạt sau.
 - `'T'` (từ tối 2026-10-09 tới 2026-10-23, máy hai ngả): khối 1 đánh hạt xanh (U); **khối 2 đánh TẤT CẢ** những gì đi
   qua cảm biến của nó: hạt đỏ (R), hạt nâu/đen (D), hạt chưa chắc (X), hạt AI không gửi lệnh, hạt xanh lọt qua
   khối 1. Không có gì được phép chạy tới cuối băng. Đặt thùng: khối 1 = hạt xanh, khối 2 = hạt chín (mọi hạt
   không xanh). Chỉ hai thùng. **Bàn tay hay vật lạ đi qua cảm biến khối 2 khi phiên đang chạy cũng bị đánh.**
-- `'R'`: khối 1 đánh hạt xanh (U); khối 2 chỉ đánh hạt AI báo là chín (R); hạt D, X và hạt AI không gửi lệnh không
-  bị khối nào đánh, chạy tới cuối băng. Đặt thùng: khối 1 = hạt xanh, khối 2 = hạt chín, cuối băng = hạt loại.
 
-Bo đang chạy kế hoạch nào: dòng `<INFO:3LAN:A:KHOI2_DANH_LOAI:…>` (`'T'`: `…KHOI2_DANH_TAT_CA…`, `'R'`:
-`…KHOI2_DANH_CHIN…`) lúc khởi động; dòng `<INFO:3LAN:A:KHOI2_DANH_LOAI>` **ngay sau mỗi lần app ARM** (đầu mỗi
+Bo đang chạy kế hoạch nào: dòng `<INFO:3LAN:A:KHOI2_DANH_CHIN:…>` (`'T'`: `…KHOI2_DANH_TAT_CA…`, `'D'`:
+`…KHOI2_DANH_LOAI…`) lúc khởi động; dòng `<INFO:3LAN:A:KHOI2_DANH_CHIN>` **ngay sau mỗi lần app ARM** (đầu mỗi
 phiên, kể cả khi bo không reset lúc app mở cổng); và dòng thứ hai của lệnh `S`. Hai dòng `INFO` có trong nhật ký
 của app, và app đọc chúng để đối chiếu với chữ trên màn hình (mục 6: tiêu đề đỏ khi bo chạy kế hoạch khác). Phần
 còn lại của mục này viết từ khi máy chạy kế hoạch `'T'`; chỗ nào `'R'` / `'D'` khác thì ghi trong ngoặc.
@@ -378,7 +414,7 @@ bỏ qua và máy trả lời `App dang ket noi: bo qua lenh thu tay.`
 
 Dòng thứ hai của `S` nói kế hoạch đang chạy:
 `KE HOACH T: khoi 1 danh hat XANH | khoi 2 danh TAT CA (KHOI2_DANH_TAT_CA) | cuoi bang TRONG`
-(`'R'`: `KE HOACH R: … | khoi 2 danh hat CHIN | cuoi bang: hat LOAI`; `'D'`: `KE HOACH D: …`).
+(`'R'`: `KE HOACH R: … | khoi 2 danh hat CHIN | cuoi bang: hat KHONG DAT`; `'D'`: `KE HOACH D: …`).
 Khác sketch thử: không có chế độ `ON` (cảm biến → solenoid) và không có dòng `MON` mỗi 250 ms; xem cảm biến bằng `S`.
 
 **Chính sách khi hạt và lệnh AI không khớp.** Hằng số `MISMATCH_POLICY` ở đầu file `.ino`, sửa rồi nạp lại:
@@ -394,8 +430,8 @@ dừng phiên:
 - `SENSOR_SILENT_LIMIT` (mặc định 5): 5 lệnh **liên tiếp** hết hạn ở cùng một cảm biến mà cảm biến đó không thấy
   hạt nào → `<FAULT:SENSOR_SILENT_KxLy>` (K = khối, L = làn). Nguyên nhân: cảm biến hỏng, lệch, tuột dây; vùng làn
   trong app vẽ sai; với khối 2 còn có thể do cảm biến khối 1 báo giả. Nếu tắt giới hạn này, cảm biến khối 2 hỏng
-  sẽ để mọi hạt không xanh của làn đó chạy ra cuối băng mà máy không báo gì (`'D'`: mọi hạt loại của làn đó chạy
-  vào hạt chín).
+  sẽ để mọi hạt không xanh của làn đó chạy ra cuối băng mà máy không báo gì (`'D'`: mọi hạt không đạt của làn đó
+  chạy vào hạt chín).
 - `SENSOR_STUCK_MS` (mặc định 3000): khi phiên đang chạy, một cảm biến báo có hạt liên tục quá 3 giây (hạt kẹt,
   cảm biến bị che, dây lỏng) → `<FAULT:SENSOR_STUCK_KxLy>`.
 
@@ -408,7 +444,7 @@ Dòng firmware gửi thêm ở chính sách A (hiện trong nhật ký của app
 | `<NOTE:EARLY:khối:làn:n>` | Chỉ có lệnh còn quá mới so với `…_MIN_AGE_MS` nên không thể là của hạt này | Như NOITEM; lệnh đó vẫn chờ đúng hạt của nó |
 | `<NOTE:BUSY:2:làn:n>` | Vật không có lệnh AI tới khối 2 lúc solenoid còn đang đánh/nghỉ (không có ở `'R'`) | Không đánh được, hạt chạy tới cuối băng |
 | `<NOTE:EXPIRED:2:làn:n>` | Hạt lạ đã thấy ở khối 1 nhưng không tới khối 2 trong `SECOND_MAX_AGE_MS` | Bỏ mục đó |
-| `<EVENT:mã:seq:khối:SKIP>` | Hạt `seq` cần đánh nhưng solenoid chưa kịp rảnh (hai hạt cùng làn cách nhau dưới Đánh + Nghỉ) | Khối 1: hạt xanh đi tiếp và **khối 2 đánh nó** (một hạt xanh vào thùng hạt chín). Khối 2: hạt đó **chạy tới cuối băng**. (`'R'`: khối 2 không đánh hạt xanh còn sót; `'D'`: hạt loại bị bỏ phát ở khối 2 chạy vào hạt chín) |
+| `<EVENT:mã:seq:khối:SKIP>` | Hạt `seq` cần đánh nhưng solenoid chưa kịp rảnh (hai hạt cùng làn cách nhau dưới Đánh + Nghỉ) | Khối 1: hạt xanh đi tiếp và **khối 2 đánh nó** (một hạt xanh vào thùng hạt chín). Khối 2: hạt đó **chạy tới cuối băng**. (`'R'`: khối 2 không đánh hạt xanh còn sót; `'D'`: hạt không đạt bị bỏ phát ở khối 2 chạy vào hạt chín) |
 | `<EVENT:mã:seq:khối:EXPIRED>` | Lệnh của hạt `seq` chờ quá `FIRST_/SECOND_MAX_AGE_MS` mà hạt không tới cảm biến | Bỏ lệnh đó |
 | `<INFO:HAT_DI:K1:min=…:max=…:n=…>` | Thời gian hạt đi đo được (ms) từ lúc ESP32 nhận lệnh tới cảm biến khối 1; `n` = số hạt đã đo. Gửi mỗi khi min hoặc max thay đổi (cả hai chính sách) | Không làm gì; dùng để đặt `FIRST_MIN/MAX_AGE_MS` |
 | `<INFO:HAT_DI:K2:min=…:max=…:n=…>` | Như trên, từ cảm biến khối 1 tới cảm biến khối 2 | Dùng để đặt `SECOND_MIN/MAX_AGE_MS` |
@@ -503,7 +539,7 @@ không bị sửa; các hàm `ripe_*` là của kế hoạch `'R'`, trong đó b
 của kế hoạch đó (hạt không chín bị đánh vào thùng hạt chín khi thứ tự trong làn bị lệch); các hàm `t_*` là của kế
 hoạch `'T'` (mọi nhóm ở mọi làn bị khối 2 đánh, hạt lạ bị đánh, hạt xanh lọt qua khối 1 bị đánh, solenoid bận, hết
 hạn, chính sách B, khối 1 giống hệt nhau ở ba kế hoạch, chuỗi ngẫu nhiên). Trong `test_firmware3.cpp` bước 1 kiểm
-tra bản build mặc định là `'T'`, bước 24 chạy kế hoạch `'T'` qua cả sketch, bước 22 là kế hoạch `'D'`, các bước
+tra bản build mặc định là `'D'`, bước 24 chạy kế hoạch `'T'` qua cả sketch, bước 22 là kế hoạch `'D'`, các bước
 còn lại (2–21 và 23) chạy ở kế hoạch `'R'` (đổi kế hoạch bằng hai biến của core).
 
 **Bản firmware có kế hoạch `'T'` (tối 2026-10-09) mới được biên dịch, chưa được nạp và chưa chạy trên ESP32 / băng

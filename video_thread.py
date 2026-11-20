@@ -195,7 +195,7 @@ class VideoAIThread(QThread):
                 self.settings["detector_conf"],
             )
             self.log_signal.emit(f"AI chạy trên: {self.ai.device}")
-            # Classifier 5 màu hay 3 nhóm: với 3 nhóm, app chỉ biết nhóm của hạt, không biết màu.
+            # Classifier 5 màu, 3 nhóm hay 4 nhóm: với 3 hoặc 4 nhóm, app chỉ biết nhóm của hạt, không biết màu.
             note = getattr(self.ai, "classifier_note", None)
             if isinstance(note, str) and note:
                 self.log_signal.emit(note)
@@ -221,7 +221,7 @@ class VideoAIThread(QThread):
             self.camera_status_signal.emit(True)
             self.ready_signal.emit()
             self.log_signal.emit(
-                "AI sẵn sàng: chưa chín → khối 1; lỗi + chưa chắc → khối 2; chín → cuối băng."
+                "AI sẵn sàng: chưa chín → khối 1; không đạt + vật khác → khối 2; chín → cuối băng."
             )
             sequence = 0
             when = None

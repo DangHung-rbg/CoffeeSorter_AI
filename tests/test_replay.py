@@ -36,8 +36,11 @@ GATE = 0.8 * SIZE[1]
 PERIOD = 1 / 30
 BELT = (50, 120, 40)  # độ sáng trung bình khoảng 70: công cụ ghi hình báo "Ảnh tối" khi dưới 60
 DIM_BELT = (40, 110, 30)  # băng tải thiếu sáng (độ sáng 59): clip ghi trên nền này bị đánh dấu CẦN SỬA
-PAINT = {"U": (0, 230, 230), "R": (0, 0, 230), "D": (230, 0, 0), "X": (230, 230, 230)}
+# "V" (vật khác) là ô xanh ngọc: AI giả 5 màu đọc nó là D (model 5 màu không có nhóm vật khác), AI giả 4 nhóm đọc là V.
+PAINT = {"U": (0, 230, 230), "R": (0, 0, 230), "D": (230, 0, 0), "X": (230, 230, 230), "V": (230, 230, 0)}
 VOTES = {"U": [0, 1, 0, 0, 0], "R": [0, 0, 1, 0, 0], "D": [0, 0, 0, 1, 0], "X": [0.2] * 5}
+# Phiếu của AI giả 4 nhóm, theo thứ tự đầu ra U, R, D, V của classifier 4 nhóm.
+FOUR_VOTES = {"U": [1, 0, 0, 0], "R": [0, 1, 0, 0], "D": [0, 0, 1, 0], "V": [0, 0, 0, 1], "X": [0.25] * 4}
 LAST_AGE = 36  # hạt được vẽ từ y=32, mỗi khung đi 12 px, tới y=464
 DARK = "Ảnh tối; thêm đèn hoặc tăng phơi sáng rồi khóa lại."
 SHORT = "Clip quá ngắn (dưới 30 khung hình)."
@@ -128,6 +131,23 @@ class FakeAI:
             b, g, r = crop[6:-6, 6:-6].reshape(-1, 3).mean(axis=0) > 150
             route = "X" if b and g and r else "U" if g and r else "R" if r else "D" if b else "X"
             votes.append(np.array(VOTES[route], float))
+        return votes
+
+
+class FourGroupAI(FakeAI):
+    """AI giả nói mình là classifier 4 nhóm U, R, D, V (như ai_engine.CoffeeAI với model 4 đầu ra): phiếu là vectơ 4
+    nhóm, ô xanh ngọc là vật khác."""
+
+    classifier_outputs = 4
+    class_names = groups = ("U", "R", "D", "V")
+    groups_only = True
+
+    def classify(self, crops):
+        votes = []
+        for crop in crops:
+            b, g, r = crop[6:-6, 6:-6].reshape(-1, 3).mean(axis=0) > 150
+            route = "X" if b and g and r else "V" if b and g else "U" if g and r else "R" if r else "D" if b else "X"
+            votes.append(np.array(FOUR_VOTES[route], float))
         return votes
 
 
@@ -1508,7 +1528,7 @@ class ScoringTests(ReplayCase):
     def test_fruit_empty_and_unsure_clips_are_scored_against_their_own_truth(self):
         score = replay.score_items(self.ITEMS, "chin", 4, 3)
         self.assertEqual((score["expected_route"], score["expected_count"], score["items"]), ("R", 4, 5))
-        self.assertEqual(score["per_route"], {"U": 1, "R": 2, "D": 0, "X": 2})
+        self.assertEqual(score["per_route"], {"U": 1, "R": 2, "D": 0, "V": 0, "X": 2})
         self.assertEqual(score["per_lane"], {"1": 2, "2": 1, "3": 2})
         self.assertEqual((score["correct"], score["wrong"], score["uncertain"]), (2, 1, 2))
         self.assertEqual((score["correct_capped"], score["correct_share"]), (2, 0.5))
@@ -1594,7 +1614,7 @@ class ScoringTests(ReplayCase):
         self.assertNotIn("captured", first)
         self.assertEqual((report["clip"]["count_in"], report["clip"]["count_out"], report["clip"]["session"]), (5, 4, "buoi1"))
         self.assertIn("Kỳ vọng 4 lệnh, nhóm R: lệch số lượng +1 (số lệnh trừ số hạt).", printed)
-        self.assertIn("Đúng nhóm 2, sai nhóm 1, chưa chắc 2.", printed)
+        self.assertIn("Đúng nhóm 2, sai nhóm 1, lỗi (X) 2.", printed)
         self.assertIn("Làn 1, 2 lệnh: khung 30 (1.000 s) R, khung 70 (2.333 s) X", printed)
         self.assertNotIn("thừa", printed)  # không có file tham chiếu thì không có số "thừa", "thiếu" nào được in
 
@@ -1764,6 +1784,39 @@ class SessionTests(ReplayCase):
                                             [(1, 0, paint), (2, 8, paint), (3, 16, paint)], count_in=3)
         return sidecars
 
+    def test_four_output_classifier_counts_other_objects_and_scores_vat_khac_clips(self):
+        self.small_session()
+        write_clip(self.clips, "vat-khac_1", "vat-khac", 60, [(1, 0, "V"), (2, 8, "V"), (4, 16, "V")], count_in=3)
+        self.assertEqual(replay.GROUP_ROUTES["vat-khac"], "V")
+        self.assertEqual(replay.GROUP_ROUTES["khong-chac"], None)   # nhóm "không chắc" vẫn không có nhóm kỳ vọng
+        # Classifier 4 nhóm: vật khác ra V, được chấm đúng nhóm; nhóm vật khác không bắt buộc phải có clip.
+        self.ai = FourGroupAI()
+        code, printed, report = self.run_session()
+        self.assertEqual((code, report["verdict"]), (0, "pass"))
+        self.assertEqual(report["provenance"]["classifier_outputs"], 4)
+        self.assertIn("Classifier: 4 đầu ra (U, R, D, V).", printed)
+        totals = report["totals"]
+        self.assertEqual(sorted(totals), ["bang-tai-trong", "chin", "chua-chin", "kho", "vat-khac"])
+        self.assertEqual({key: totals["vat-khac"][key] for key in ("expected", "items", "U", "R", "D", "V", "X",
+                                                                    "correct", "wrong", "correct_share")},
+                         {"expected": 3, "items": 3, "U": 0, "R": 0, "D": 0, "V": 3, "X": 0, "correct": 3, "wrong": 0,
+                          "correct_share": 1.0})
+        self.assertEqual(totals["kho"]["V"], 0)
+        self.assertEqual((report["checks"]["groups"]["value"], report["checks"]["correct"]["value"]), (3, 1.0))
+        (clip,) = [clip for clip in report["clips"] if clip["clip"]["name"] == "vat-khac_1"]
+        self.assertEqual([item["route"] for item in clip["items"]], ["V", "V", "V"])
+        self.assertEqual({len(item["probabilities"]) for item in clip["items"]}, {4})
+        self.assertIn("Lệnh ITEM: 3 (U 0, R 0, D 0, V 3, X 0).", printed)
+        # clip, nhóm, khung, bỏ, số hạt, lệnh, lệch, U, R, D, V, X, đúng, sai, đúng %, ít quan sát
+        self.assertRegex(printed, r"vat-khac_1\s+vat-khac\s+60\s+0\s+3\s+3\s+0\s+0\s+0\s+0\s+3\s+0\s+3\s+0\s+100\.0\s+0\n")
+        # Cùng buổi quay với AI 5 màu (không có nhóm V): vật khác thành D, nhóm vật khác sai hết, buổi quay không đạt.
+        self.ai = FakeAI()
+        code, printed, report = self.run_session()
+        self.assertEqual((code, report["verdict"]), (1, "fail"))
+        vat = report["totals"]["vat-khac"]
+        self.assertEqual((vat["D"], vat["V"], vat["correct"], vat["wrong"], vat["correct_share"]), (3, 0, 0, 3, 0.0))
+        self.assertFalse(report["checks"]["correct_per_group"]["ok"])
+
     def test_session_table_totals_and_passing_verdict(self):
         self.good_session()
         code, printed, report = self.run_session()
@@ -1775,7 +1828,7 @@ class SessionTests(ReplayCase):
         self.assertEqual(len(self.ai.seen), 30 + 60 + 60 + 50 + 45)  # không khung nào của clip kiểm tra được đọc
         totals = report["totals"]
         self.assertEqual(sorted(totals), ["bang-tai-trong", "chin", "chua-chin", "kho", "khong-chac"])
-        self.assertEqual(totals["chin"], {"clips": 1, "expected": 3, "items": 3, "U": 0, "R": 3, "D": 0, "X": 0, "extra": 0,
+        self.assertEqual(totals["chin"], {"clips": 1, "expected": 3, "items": 3, "U": 0, "R": 3, "D": 0, "V": 0, "X": 0, "extra": 0,
                                           "missing": 0, "few_observations": 0, "correct": 3, "correct_capped": 3, "wrong": 0,
                                           "correct_share": 1.0, "alignment": None})
         self.assertEqual((totals["khong-chac"]["X"], totals["khong-chac"]["correct"], totals["khong-chac"]["correct_share"]), (1, None, None))
@@ -1798,8 +1851,8 @@ class SessionTests(ReplayCase):
         self.assertIn("Bỏ qua kiem-tra-chin_1: clip KIỂM TRA niêm phong", printed)
         self.assertIn("Không có --reference", printed)
         # clip, nhóm, khung, bỏ, số hạt, lệnh, lệch, U, R, D, X, đúng, sai, đúng %, ít quan sát
-        self.assertRegex(printed, r"chin_1\s+chin\s+60\s+0\s+3\s+3\s+0\s+0\s+3\s+0\s+0\s+3\s+0\s+100\.0\s+0\n")
-        self.assertRegex(printed, r"TỔNG 1 clip\s+kho\s+-\s+-\s+2\s+2\s+0\s+0\s+0\s+2\s+0\s+2\s+0\s+100\.0\s+0\n")
+        self.assertRegex(printed, r"chin_1\s+chin\s+60\s+0\s+3\s+3\s+0\s+0\s+3\s+0\s+0\s+0\s+3\s+0\s+100\.0\s+0\n")
+        self.assertRegex(printed, r"TỔNG 1 clip\s+kho\s+-\s+-\s+2\s+2\s+0\s+0\s+0\s+2\s+0\s+0\s+2\s+0\s+100\.0\s+0\n")
         self.assertNotIn("lệnh thừa", printed)
 
     def test_default_empty_belt_time_is_the_five_minutes_of_the_plan(self):
@@ -2008,8 +2061,8 @@ class SessionTests(ReplayCase):
         self.assertEqual((code, report["verdict"], report["checks"]["lane_sequence"]["ok"]), (0, "pass", True))
         self.assertNotIn("Không có --reference", printed)
         # clip … ít quan sát, khớp, lệnh thừa, lệnh thiếu
-        self.assertRegex(printed, r"chin_1\s+chin\s+60\s+0\s+3\s+3\s+0\s+0\s+3\s+0\s+0\s+3\s+0\s+100\.0\s+0\s+3\s+0\s+0\n")
-        self.assertRegex(printed, r"bang-tai-trong_1\s+bang-tai-trong\s+30\s+0\s+0\s+0\s+0\s+0\s+0\s+0\s+0\s+-\s+-\s+-\s+0\s+-\s+-\s+-\n")
+        self.assertRegex(printed, r"chin_1\s+chin\s+60\s+0\s+3\s+3\s+0\s+0\s+3\s+0\s+0\s+0\s+3\s+0\s+100\.0\s+0\s+3\s+0\s+0\n")
+        self.assertRegex(printed, r"bang-tai-trong_1\s+bang-tai-trong\s+30\s+0\s+0\s+0\s+0\s+0\s+0\s+0\s+0\s+0\s+-\s+-\s+-\s+0\s+-\s+-\s+-\n")
         self.assertEqual(self.run_session("--reference", references / "chin_1.json")[0], 2)
 
     def test_missed_fruit_hidden_by_a_phantom_item_fails_once_a_reference_is_given(self):
@@ -2032,7 +2085,7 @@ class SessionTests(ReplayCase):
         check = report["checks"]["lane_sequence"]
         self.assertEqual((code, report["verdict"], check["ok"], check["value"], check["without_reference"]), (1, "fail", False, 2, []))
         self.assertEqual(report["checks"]["count"]["ok"], True)
-        self.assertRegex(printed, r"chin_1\s+chin\s+80\s+0\s+3\s+3\s+0\s+0\s+3\s+0\s+0\s+3\s+0\s+100\.0\s+0\s+2\s+1\s+1\n")
+        self.assertRegex(printed, r"chin_1\s+chin\s+80\s+0\s+3\s+3\s+0\s+0\s+3\s+0\s+0\s+0\s+3\s+0\s+100\.0\s+0\s+2\s+1\s+1\n")
         self.assertRegex(printed, r"TỔNG 1 clip\s+chin\s+.*\s+2\s+1\s+1\n")
         self.assertIn("[KHÔNG ĐẠT] Lệnh thừa và thiếu so với file tham chiếu trên các clip có hạt, cho phép tối đa 0: đo được 2", printed)
 
@@ -2091,7 +2144,7 @@ class SessionTests(ReplayCase):
                          (round(3 / 7, 4), 0.0, round(2 / 7, 4)))
         self.assertEqual((report["totals"]["chin"]["missing"], report["totals"]["chin"]["wrong"]), (1, 1))
         self.assertIn("KẾT LUẬN: KHÔNG ĐẠT", printed)
-        self.assertRegex(printed, r"chin_1\s+chin\s+70\s+0\s+5\s+4\s+-1\s+1\s+2\s+0\s+1\s+2\s+1\s+40\.0\s+0\n")
+        self.assertRegex(printed, r"chin_1\s+chin\s+70\s+0\s+5\s+4\s+-1\s+1\s+2\s+0\s+0\s+1\s+2\s+1\s+40\.0\s+0\n")
         self.assertRegex(printed, r"bang-tai-trong_1\s+bang-tai-trong\s+45\s+0\s+0\s+1\s+\+1\s+")
         code, printed, report = self.run_session("--max-empty-items", 1, "--max-count-error", 1, "--min-correct", 0.4,
                                                  "--min-correct-group", 0, "--max-uncertain", 0.3)

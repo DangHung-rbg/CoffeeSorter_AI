@@ -1,7 +1,9 @@
 // Kiem tra CA sketch CoffeeSorter_ESP32_3Lan.ino qua Arduino gia (tests/arduino/Arduino.h). CAN g++:
-//   g++ -std=c++17 -Wall -Wextra -Itests/arduino -o test_firmware3 tests/test_firmware3.cpp && ./test_firmware3
-// Laptop viet file nay khong co g++ nen file CHUA duoc chay; cac buoc va con so trong day da duoc
-// chay thu tren mot ban Python cua sketch (chi kiem tra logic, khong kiem tra ma C++).
+//   g++ -std=c++17 -Wall -Wextra -Itests/arduino "-DTEST_ACTUATION='P'" -DTEST_OLD_AGES -o test_firmware3 tests/test_firmware3.cpp && ./test_firmware3
+// Cac kich ban o day viet cho CHE DO DANH ('P') va gioi han cu (MIN = 0, MAX 8000 / 15000): hai macro tren
+// dat lai dung nhu vay. Ban nap tu 30/10/2026 (cua chan 'G', MIN 900 / 1300) co bai rieng: tests/test_firmware3_gate.cpp.
+// Chay lan dau that su ngay 31/10/2026 (g++ 16.2 WinLibs); da sua 3 cho sai cua chinh bai kiem tra (dem FAULT,
+// seq 64 bit tren may 32 bit, SENSOR_SILENT da tat) va dong huong dan bi cat o 96 ky tu.
 #include <cassert>
 #include <algorithm>
 #include <cstdio>
@@ -49,8 +51,8 @@ int main() {
   assert(mosfetsOff());
   assert(pins[23] == HIGH && pins[17] == HIGH && pins[25] == HIGH && pins[39] == HIGH);
   advance(1001);
-  assert(!sorter.armed && !sorter.strict && sorter.silentLimit == 5 && sent("<READY:COFFEE3>") && sent("<INFO:3LAN:A"));
-  //    Ke hoach mac dinh la 'D' (SORT_PLAN = 'D'): khoi 2 danh hat LOI + chua chac; dong khoi dong noi ro dieu do.
+  assert(!sorter.armed && !sorter.strict && sorter.silentLimit == 0 && sent("<READY:COFFEE3>") && sent("<INFO:3LAN:A"));
+  //    Ke hoach mac dinh la 'D' (SORT_PLAN = 'D'): khoi 2 danh hat KHONG DAT + chua chac; dong khoi dong noi ro dieu do.
   assert(SORT_PLAN == 'D' && !sorter.block2HitsAll && !sorter.block2HitsRipe &&
          sent("<INFO:3LAN:A:KHOI2_DANH_LOAI:go H de xem lenh thu tay>"));
   //    Cac buoc 2-21 va 23 viet cho ke hoach 'R' (khoi 2 chi danh hat chin): chuyen core sang ke hoach do (tren may
@@ -91,9 +93,9 @@ int main() {
   command("s"); advance(20);   // 8 dong: mock chi gui 64 byte moi vong loop
   assert(sent("1 K1L1: CB GPIO27 RAW=1 KHONG") && sent("6 K2L3: CB GPIO36") && sent("SOL GPIO16 IDLE x1"));
   assert(sent("3 LAN | che do A | chua ARM | moi dong: cam bien | solenoid | Cho/Danh/Nghi\n"
-              "KE HOACH D: khoi 1 danh hat XANH | khoi 2 danh hat LOAI + chua chac | cuoi bang: hat CHIN\n"
+              "KE HOACH D: khoi 1 danh hat XANH | khoi 2 danh hat KHONG DAT + chua chac | cuoi bang: hat CHIN\n"
               "1 K1L1:"));
-  command("H"); advance(20); assert(sent("THU TAY") && sent("kenh 4,5,6 = khoi 2 lan 1,2,3 (danh hat LOAI)\n"));
+  command("H"); advance(20); assert(sent("THU TAY") && sent("kenh 4,5,6 = khoi 2 lan 1,2,3 (danh hat KHONG DAT)\n"));
   command("7"); assert(sent("Lenh sai"));
   command("x"); assert(sent("TAT:"));
   assert(!sorter.armed && !sent("<FAULT") && mosfetsOff());
@@ -106,7 +108,7 @@ int main() {
   //    Ngay sau <ARMED> cua mot phien MOI firmware noi lai ke hoach dang chay (bo khong reset khi app mo cong thi
   //    dong luc khoi dong khong toi duoc app) va, khi chua dat MIN, mot dong canh bao. App doc dong ke hoach nay.
   assert(std::string(MIN_AGE_WARNING) ==
-         "<INFO:CANH_BAO:CHUA_DAT_MIN_MAX:hat loai co the lot vao thung hat chin o cuoi bang>");
+         "<INFO:CANH_BAO:CHUA_DAT_MIN_MAX:hat khong dat co the lot vao thung hat chin o cuoi bang>");
   // ke hoach 'D': gioi han cua ca hai doan quyet dinh thung
   assert(MIN_AGE_NOT_SET == (FIRST_MIN_AGE_MS == 0 || SECOND_MIN_AGE_MS == 0));
   assert(sent(std::string("<ARMED:42>\n<INFO:3LAN:A:KHOI2_DANH_LOAI>\n") +
@@ -134,7 +136,7 @@ int main() {
   pins[SENSOR_PIN[0]] = HIGH; advance(31);
   assert(sent("<EVENT:43:1:1:WAIT>") && sent("<EVENT:43:1:1:ACT>"));
 
-  // 7. Hat D (hat loai) o lan 3: KHONG khoi nao danh, chay toi cuoi bang.
+  // 7. Hat D (hat khong dat) o lan 3: KHONG khoi nao danh, chay toi cuoi bang.
   uint32_t block2Shots = outputPulses[3] + outputPulses[4] + outputPulses[5];
   command("<ITEM:43:2:3:D>");
   fruit(2);
@@ -156,7 +158,7 @@ int main() {
   assert(outputPulses[3] + outputPulses[4] + outputPulses[5] == block2Shots + 1);
 
   // 9. Chinh sach A: hat khong co ITEM o khoi 1 lan 2 -> khong danh, may chay tiep, mot dong NOTE;
-  //    toi khoi 2 no lay dung muc cua no va KHONG bi danh (chay toi cuoi bang cung hat loai).
+  //    toi khoi 2 no lay dung muc cua no va KHONG bi danh (chay toi cuoi bang cung hat khong dat).
   Serial.tx.clear();
   block2Shots = outputPulses[3] + outputPulses[4] + outputPulses[5];
   command("<PING>");
@@ -180,7 +182,7 @@ int main() {
   command("<ARM:143>"); assert(sorter.armed);
   command("<ITEM:143:1:5:U>"); assert(!sorter.armed && sent("<FAULT:ITEM_REJECTED>") && mosfetsOff());
   command("<ARM:144>"); assert(sorter.armed);
-  command("<ITEM:999:1:4:U>"); assert(!sorter.armed && countSent("<FAULT:ITEM_REJECTED>") == 2);   // sai phien
+  command("<ITEM:999:1:4:U>"); assert(!sorter.armed && countSent("<FAULT:ITEM_REJECTED>") == 3);   // sai phien (ca ba lenh tren deu bi tu choi)
 
   // 11. Thoi gian hat di: firmware bao cho app bang dong <INFO:HAT_DI:...> moi khi min / max thay doi.
   //     ARM xoa so lieu cua phien truoc.
@@ -220,7 +222,9 @@ int main() {
 
   // 14. Lenh la, seq qua lon, CFG khi dang ARM, ARM voi ma khac: deu la loi va tat het.
   command("<ARM:46>"); command("<LANE:1>"); assert(!sorter.armed);
-  command("<ARM:47>"); command("<ITEM:47:4294967297:1:U>"); assert(!sorter.armed);
+  // seq qua 32 bit: chi kiem duoc khi unsigned long rong hon 32 bit (Linux 64 bit). Tren Windows va ESP32
+  // %lu chi co 32 bit nen so nay bi sscanf cat ve, khong phan biet duoc.
+  if (sizeof(unsigned long) > 4) { command("<ARM:47>"); command("<ITEM:47:4294967297:1:U>"); assert(!sorter.armed); }
   command("<ARM:48>"); Serial.tx.clear(); command(cfg(1, 20, 10, 5)); assert(!sorter.armed && sent("<FAULT:BAD_CONFIG>"));
   command("<ARM:49>"); Serial.tx.clear(); command("<ARM:50>"); assert(!sorter.armed && sent("<FAULT:SESSION_CONFLICT>"));
 
@@ -273,14 +277,20 @@ int main() {
   pins[SENSOR_PIN[4]] = HIGH; advance(31);
 
   // 20. Cam bien khoi 1 lan 3 "im lang": 5 lenh lien tiep het han ma cam bien khong thay hat nao.
-  //     4 lenh dau chi la dong EXPIRED, may chay tiep; lenh thu 5 -> SENSOR_SILENT, tat het.
+  //     SENSOR_SILENT_LIMIT = 5: 4 lenh dau chi la dong EXPIRED, may chay tiep; lenh thu 5 -> SENSOR_SILENT, tat het.
+  //     Tu 30/10/2026 SENSOR_SILENT_LIMIT = 0 (chu may: "bo cai tu dung"): ca 5 lenh chi la EXPIRED, may chay tiep.
   command("<ARM:54>"); assert(sorter.armed);
   Serial.tx.clear();
   for (int seq = 1; seq <= 5; ++seq) command("<ITEM:54:" + std::to_string(seq) + ":3:D>");
   advanceAlive(7960); assert(sorter.armed && !sent("EXPIRED"));
   advanceAlive(60);
   assert(sent("<EVENT:54:4:1:EXPIRED>") && sent("<EVENT:54:5:1:EXPIRED>"));
-  assert(!sorter.armed && sent("<FAULT:SENSOR_SILENT_K1L3>") && mosfetsOff());
+  if (SENSOR_SILENT_LIMIT) {
+    assert(!sorter.armed && sent("<FAULT:SENSOR_SILENT_K1L3>") && mosfetsOff());
+  } else {
+    assert(sorter.armed && !sent("<FAULT") && mosfetsOff());
+    command("<ESTOP>"); assert(!sorter.armed && sent("<ESTOP_ACK>"));
+  }
 
   // 21. Dong ho CHAY trong luc loop() dang chay, nhu tren ESP32 that: moi lan sketch goi millis() tien 1 ms.
   //     Luc bat solenoid, setOutput() ghi outputSince bang millis() moi hon `now` cua vong loop do.

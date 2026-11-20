@@ -217,8 +217,13 @@ class NamingTests(unittest.TestCase):
     def test_public_interfaces_other_tools_rely_on(self):
         self.assertEqual(
             [slug for slug, _ in quay_video.GROUPS],
-            ["bang-tai-trong", "chua-chin", "chin", "kho", "khong-chac", "kiem-tra-chua-chin", "kiem-tra-chin", "kiem-tra-kho"],
+            ["bang-tai-trong", "chua-chin", "chin", "kho", "vat-khac", "khong-chac", "kiem-tra-chua-chin", "kiem-tra-chin",
+             "kiem-tra-kho"],
         )
+        # Tên nhóm trên màn hình ghi hình (30/10/2026): "kho" là quả khô; "vat-khac" là vật không phải quả cà phê.
+        labels = dict(quay_video.GROUPS)
+        self.assertEqual((labels["kho"], labels["vat-khac"], labels["kiem-tra-kho"]),
+                         ("Khô", "Vật khác (không phải cà phê)", "KIỂM TRA: khô (túi kiểm tra)"))
         with tempfile.TemporaryDirectory() as folder:
             writer = ClipWriter(Path(folder) / "chin_api", PORTRAIT, INFO)  # ba tham số như trước
             writer.write(belt_frame(0), 5.0)
